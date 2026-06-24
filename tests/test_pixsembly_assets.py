@@ -835,6 +835,42 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
                     self.assertIn(r"\<script\>", rendered)
                     self.assertIn(r"\!\[\]\(bad.png\)", rendered)
 
+    def test_review_and_summary_escape_project_source_and_output_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            injected = "[x](url) <script> ![](bad.png)"
+            image_path = root / f"home {injected}.png"
+            candidates_path = root / "candidates.json"
+            export_path = f"dist/home-logo {injected}.png"
+            Image.new("RGB", (100, 80), "#345678").save(image_path)
+            self.assertEqual(cli_main(["init", "--project-root", str(root), "--project-name", f"demo {injected}", "--screen", f"home={image_path}"]), 0)
+            candidates_path.write_text(json.dumps({
+                "screen_id": "home",
+                "assets": [{
+                    "id": "home-logo",
+                    "label": "Logo",
+                    "category": "logo",
+                    "source_bbox": {"x": 10, "y": 12, "width": 30, "height": 20},
+                    "rationale": "Brand mark should be preserved.",
+                    "background_strategy": {"needs_transparency": True, "mode": "key_color", "color": "#000000", "reason": "Black is absent."},
+                }],
+            }), encoding="utf-8")
+
+            self.assertEqual(cli_main(["import-candidates", "--project-root", str(root), "--candidates", str(candidates_path)]), 0)
+            self.assertEqual(cli_main(["review", "--project-root", str(root), "--confirm", "home-logo", "--export", f"home-logo={export_path}"]), 0)
+            review = (root / ".pixsembly" / "assets" / "assets-review.md").read_text(encoding="utf-8")
+            self.assertEqual(cli_main(["write-prompts", "--project-root", str(root)]), 0)
+            summary = (root / ".pixsembly" / "assets" / "reports" / "assets-summary.md").read_text(encoding="utf-8")
+
+            for rendered in (review, summary):
+                with self.subTest(rendered=rendered[:20]):
+                    self.assertNotIn("[x](url)", rendered)
+                    self.assertNotIn("<script>", rendered)
+                    self.assertNotIn("![](bad.png)", rendered)
+                    self.assertIn(r"\[x\]\(url\)", rendered)
+                    self.assertIn(r"\<script\>", rendered)
+                    self.assertIn(r"\!\[\]\(bad.png\)", rendered)
+
     def test_cli_init_rejects_unsafe_screen_id(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

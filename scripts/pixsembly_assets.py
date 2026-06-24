@@ -549,7 +549,7 @@ def render_review_markdown(plan: dict[str, Any]) -> str:
     lines = [
         "# Pixsembly Asset Review",
         "",
-        f"Project: {plan.get('project_name', '')}",
+        f"Project: {markdown_escape_text(plan.get('project_name', ''))}",
         f"Status: {plan.get('status', '')}",
         f"Review round: {plan.get('review_round', '')}",
         "",
@@ -558,7 +558,7 @@ def render_review_markdown(plan: dict[str, Any]) -> str:
         lines.extend([
             f"## Screen: {screen['id']}",
             "",
-            f"Source image: {screen['source_image']}",
+            f"Source image: {markdown_escape_text(screen['source_image'])}",
             f"Canvas: {screen['width']} x {screen['height']}",
             "",
         ])
@@ -587,10 +587,10 @@ def render_review_markdown(plan: dict[str, Any]) -> str:
                 f"Bounds: {bounds}",
                 f"Transparency: {strategy['needs_transparency']}",
                 f"Key color: {strategy.get('color', '')}",
-                f"Storage: {storage['final_path']}",
-                f"Raw storage: {storage['raw_path']}",
-                f"Reference crop: {asset.get('reference_crop', '')}",
-                f"Prompt file: {asset.get('prompt_file', '')}",
+                f"Storage: {markdown_escape_text(storage['final_path'])}",
+                f"Raw storage: {markdown_escape_text(storage['raw_path'])}",
+                f"Reference crop: {markdown_escape_text(asset.get('reference_crop', ''))}",
+                f"Prompt file: {markdown_escape_text(asset.get('prompt_file', ''))}",
                 f"Rationale: {rationale}",
             ])
             if subject:
@@ -642,7 +642,7 @@ def render_summary(plan: dict[str, Any]) -> str:
     lines = [
         "# Pixsembly Assets Summary",
         "",
-        f"Project: {single_line_text(plan.get('project_name', ''))}",
+        f"Project: {markdown_escape_text(plan.get('project_name', ''))}",
         f"Status: {single_line_text(plan.get('status', ''))}",
         f"Review round: {plan.get('review_round', '')}",
         "",
@@ -651,7 +651,7 @@ def render_summary(plan: dict[str, Any]) -> str:
     ]
     for screen in plan.get("screens", []):
         lines.extend([
-            f"- Screen {screen['id']}: {single_line_text(screen['source_image'])}",
+            f"- Screen {screen['id']}: {markdown_escape_text(screen['source_image'])}",
             f"  Canvas: {screen['width']} x {screen['height']}",
             f"  Checksum: {single_line_text(screen['checksum'])}",
         ])
@@ -682,10 +682,10 @@ def render_summary(plan: dict[str, Any]) -> str:
             if strategy.get("reason"):
                 lines.append(f"Reason: {markdown_escape_text(strategy['reason'])}")
             lines.extend([
-                f"Prompt file: {single_line_text(asset.get('prompt_file', ''))}",
-                f"Reference crop: {single_line_text(asset.get('reference_crop', ''))}",
-                f"Final path: {single_line_text(storage.get('final_path', ''))}",
-                f"Raw path: {single_line_text(storage.get('raw_path', ''))}",
+                f"Prompt file: {markdown_escape_text(asset.get('prompt_file', ''))}",
+                f"Reference crop: {markdown_escape_text(asset.get('reference_crop', ''))}",
+                f"Final path: {markdown_escape_text(storage.get('final_path', ''))}",
+                f"Raw path: {markdown_escape_text(storage.get('raw_path', ''))}",
             ])
             bbox = asset.get("source_bbox")
             if bbox:
