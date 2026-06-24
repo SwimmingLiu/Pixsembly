@@ -518,6 +518,39 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
                         self.assertEqual(asset["history"], original_history)
                         self.assertEqual(updated_plan["review_round"], plan["review_round"])
 
+    def test_review_command_rejects_export_on_non_review_statuses_without_mutation(self) -> None:
+        guarded_statuses = ("prompt_ready", "generating", "generated_raw", "post_processed", "generated", "failed")
+        for status in guarded_statuses:
+            with self.subTest(status=status):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    self.create_plan_with_one_candidate(root)
+                    plan_path = root / ".pixsembly" / "assets" / "assets-plan.json"
+                    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+                    asset = plan["screens"][0]["assets"][0]
+                    asset["status"] = status
+                    original_final_path = asset["storage"]["final_path"]
+                    original_user_requested_path = asset["storage"]["user_requested_path"]
+                    original_history = list(asset["history"])
+                    plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        exit_code = cli_main([
+                            "review",
+                            "--project-root",
+                            str(root),
+                            "--export",
+                            "home-logo=src/assets/logo.png",
+                        ])
+
+                    self.assertEqual(exit_code, 1)
+                    updated_plan = json.loads(plan_path.read_text(encoding="utf-8"))
+                    updated_asset = updated_plan["screens"][0]["assets"][0]
+                    self.assertEqual(updated_asset["status"], status)
+                    self.assertEqual(updated_asset["storage"]["final_path"], original_final_path)
+                    self.assertEqual(updated_asset["storage"]["user_requested_path"], original_user_requested_path)
+                    self.assertEqual(updated_asset["history"], original_history)
+
     def test_review_command_rejects_pixsembly_export_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -625,6 +658,32 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
             self.assertEqual(exit_code, 1)
             self.assertFalse((root / ".pixsembly" / "assets" / "refs" / "home" / "home-logo-crop.png").exists())
 
+    def test_crop_refs_returns_one_when_source_image_checksum_changes_without_crop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.create_plan_with_one_candidate(root)
+            self.assertEqual(cli_main(["review", "--project-root", str(root), "--confirm", "home-logo"]), 0)
+            Image.new("RGB", (100, 80), "#ffffff").save(root / "home.png")
+
+            with contextlib.redirect_stderr(io.StringIO()):
+                exit_code = cli_main(["crop-refs", "--project-root", str(root)])
+
+            self.assertEqual(exit_code, 1)
+            self.assertFalse((root / ".pixsembly" / "assets" / "refs" / "home" / "home-logo-crop.png").exists())
+
+    def test_crop_refs_returns_one_when_source_image_dimensions_change_without_crop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.create_plan_with_one_candidate(root)
+            self.assertEqual(cli_main(["review", "--project-root", str(root), "--confirm", "home-logo"]), 0)
+            Image.new("RGB", (120, 80), "#345678").save(root / "home.png")
+
+            with contextlib.redirect_stderr(io.StringIO()):
+                exit_code = cli_main(["crop-refs", "--project-root", str(root)])
+
+            self.assertEqual(exit_code, 1)
+            self.assertFalse((root / ".pixsembly" / "assets" / "refs" / "home" / "home-logo-crop.png").exists())
+
     def test_cli_init_rejects_unsafe_screen_id(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -718,6 +777,24 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
         for expected_message, plan in malformed_cases:
             with self.subTest(expected_message=expected_message):
                 with self.assertRaisesRegex(PixsemblyError, expected_message):
+                    validate_plan(plan)
+
+    def test_validate_plan_rejects_unsafe_reference_crop_paths(self) -> None:
+        for reference_crop in ("assets/refs/home/../outside.png", "/tmp/outside.png", "assets/refs/other/home-logo-crop.png"):
+            with self.subTest(reference_crop=reference_crop):
+                plan = valid_plan_with_asset()
+                plan["screens"][0]["assets"][0]["reference_crop"] = reference_crop
+
+                with self.assertRaisesRegex(PixsemblyError, "reference_crop"):
+                    validate_plan(plan)
+
+    def test_validate_plan_rejects_prompt_file_outside_screen_prompt_directory(self) -> None:
+        for prompt_file in ("assets/asset-prompts/home/../outside.md", "/tmp/home-logo.md", "assets/refs/home/home-logo.md", "assets/asset-prompts/other/home-logo.md"):
+            with self.subTest(prompt_file=prompt_file):
+                plan = valid_plan_with_asset()
+                plan["screens"][0]["assets"][0]["prompt_file"] = prompt_file
+
+                with self.assertRaisesRegex(PixsemblyError, "prompt_file"):
                     validate_plan(plan)
 
     def test_validate_plan_rejects_white_key_color(self) -> None:

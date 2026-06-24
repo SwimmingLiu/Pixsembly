@@ -324,18 +324,32 @@ def validate_storage(storage: dict[str, Any]) -> None:
         raise PixsemblyError("asset.storage.copied_from_pixsembly must be a boolean")
 
 
+def validate_internal_asset_path(value: Any, *, field_name: str, expected_prefix: tuple[str, ...]) -> str:
+    if not isinstance(value, str) or not value:
+        raise PixsemblyError(f"asset.{field_name} must be a non-empty string")
+    path = Path(value)
+    if path.is_absolute() or ".." in path.parts:
+        raise PixsemblyError(f"asset.{field_name} must be a safe .pixsembly-relative path")
+    if path.parts[:len(expected_prefix)] != expected_prefix or len(path.parts) != len(expected_prefix) + 1:
+        raise PixsemblyError(f"asset.{field_name} must be under {'/'.join(expected_prefix)}/")
+    return value
+
+
 def validate_asset(asset: dict[str, Any], *, screen: dict[str, Any]) -> None:
     if not isinstance(asset, dict):
         raise PixsemblyError("asset must be a dict")
-    for field in ("id", "label", "category", "status", "rationale", "background_strategy", "storage"):
+    for field in ("id", "label", "category", "status", "rationale", "background_strategy", "storage", "reference_crop", "prompt_file"):
         if field not in asset:
             raise PixsemblyError(f"asset {asset.get('id', '<unknown>')} missing field: {field}")
+    screen_id = validate_safe_slug(screen["id"], field_name="screen id")
     validate_safe_slug(asset["id"], field_name="asset id")
     validate_str(asset["label"], field_name="asset.label")
     validate_str(asset["category"], field_name="asset.category")
     validate_str(asset["status"], field_name="asset.status")
     validate_str(asset["rationale"], field_name="asset.rationale")
     validate_storage(asset["storage"])
+    validate_internal_asset_path(asset["reference_crop"], field_name="reference_crop", expected_prefix=("assets", "refs", screen_id))
+    validate_internal_asset_path(asset["prompt_file"], field_name="prompt_file", expected_prefix=("assets", "asset-prompts", screen_id))
     if asset["status"] not in VALID_STATUSES:
         raise PixsemblyError(f"invalid asset status: {asset['status']}")
     if "source_bbox" in asset:
@@ -417,14 +431,45 @@ def validate_review_status(asset: dict[str, Any]) -> None:
         raise PixsemblyError(f"asset {asset.get('id', '<unknown>')} cannot be confirmed or rejected from status {status}")
 
 
+def validate_export_status(asset: dict[str, Any]) -> None:
+    status = asset.get("status")
+    if status not in REVIEW_MUTABLE_STATUSES:
+        raise PixsemblyError(f"asset {asset.get('id', '<unknown>')} cannot set export path from status {status}")
+
+
 def abs_pixsembly_path(paths: WorkspacePaths, relative_path: str) -> Path:
-    return paths.pixsembly_dir / relative_path
+    if not isinstance(relative_path, str) or not relative_path:
+        raise PixsemblyError("pixsembly path must be a non-empty relative string")
+    path = Path(relative_path)
+    if path.is_absolute() or ".." in path.parts:
+        raise PixsemblyError(f"unsafe .pixsembly-relative path: {relative_path}")
+    target = (paths.pixsembly_dir / path).resolve()
+    pixsembly_root = paths.pixsembly_dir.resolve()
+    if pixsembly_root not in (target, *target.parents):
+        raise PixsemblyError(f"unsafe .pixsembly-relative path: {relative_path}")
+    return target
+
+
+def verify_screen_source_image(screen: dict[str, Any]) -> Path:
+    source = Path(screen["source_image"])
+    if not source.is_file():
+        raise PixsemblyError(f"source image not found: {source}")
+    try:
+        with Image.open(source) as img:
+            width, height = img.size
+    except Exception as exc:
+        raise PixsemblyError(f"unable to read source image: {source}") from exc
+    if width != screen["width"] or height != screen["height"]:
+        raise PixsemblyError(f"source image dimensions changed: {source}")
+    if sha256_file(source) != screen["checksum"]:
+        raise PixsemblyError(f"source image checksum changed: {source}")
+    return source
 
 
 def crop_asset_reference(paths: WorkspacePaths, screen: dict[str, Any], asset: dict[str, Any]) -> Path:
     if "source_bbox" not in asset:
         raise PixsemblyError(f"asset has no source_bbox: {asset['id']}")
-    source = Path(screen["source_image"])
+    source = verify_screen_source_image(screen)
     bbox = asset["source_bbox"]
     validate_source_bbox(bbox, canvas_width=screen["width"], canvas_height=screen["height"])
     target = abs_pixsembly_path(paths, asset["reference_crop"])
@@ -579,7 +624,7 @@ def command_review(args: argparse.Namespace) -> int:
     for asset_id in args.reject:
         validate_review_status(find_asset(plan, asset_id))
     for asset_id, export_path in exports:
-        find_asset(plan, asset_id)
+        validate_export_status(find_asset(plan, asset_id))
         validate_export_path(export_path)
 
     round_number = int(plan.get("review_round", 1)) + 1
