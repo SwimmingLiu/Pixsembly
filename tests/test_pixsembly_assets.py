@@ -368,7 +368,7 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
             review = (root / ".pixsembly" / "assets" / "assets-review.md").read_text(encoding="utf-8")
             self.assertNotIn("\n## Injected\n", review)
             self.assertNotIn("\n## Injected Subject\n", review)
-            self.assertIn("Rationale: Glass hero art. ## Injected", review)
+            self.assertIn(r"Rationale: Glass hero art. \#\# Injected", review)
 
     def test_review_command_confirms_rejects_and_records_export_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -583,6 +583,20 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
 
             self.assertEqual(exit_code, 1)
 
+    def test_review_command_rejects_no_actions_without_mutation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.create_plan_with_one_candidate(root)
+            plan_path = root / ".pixsembly" / "assets" / "assets-plan.json"
+            original_plan = json.loads(plan_path.read_text(encoding="utf-8"))
+
+            with contextlib.redirect_stderr(io.StringIO()):
+                exit_code = cli_main(["review", "--project-root", str(root)])
+
+            self.assertEqual(exit_code, 1)
+            updated_plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            self.assertEqual(updated_plan, original_plan)
+
     def test_crop_refs_writes_only_reference_crops_not_source_copy(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -783,7 +797,43 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
             self.assertNotIn("\n## Fake Heading\n", summary)
             self.assertNotIn("\n# Fake Subject\n", summary)
             self.assertNotIn("\n### Fake Reason\n", summary)
-            self.assertIn("Reason: Black is absent. ### Fake Reason", summary)
+            self.assertIn(r"Reason: Black is absent. \#\#\# Fake Reason", summary)
+
+    def test_review_and_summary_escape_markdown_sequences_in_free_text(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image_path = root / "home.png"
+            candidates_path = root / "candidates.json"
+            Image.new("RGB", (100, 80), "#345678").save(image_path)
+            self.assertEqual(cli_main(["init", "--project-root", str(root), "--project-name", "demo", "--screen", f"home={image_path}"]), 0)
+            injected_text = "Logo [x](url) <script> ![](bad.png)"
+            candidates_path.write_text(json.dumps({
+                "screen_id": "home",
+                "assets": [{
+                    "id": "home-logo",
+                    "label": injected_text,
+                    "category": "logo",
+                    "source_bbox": {"x": 10, "y": 12, "width": 30, "height": 20},
+                    "rationale": injected_text,
+                    "background_strategy": {"needs_transparency": True, "mode": "key_color", "color": "#000000", "reason": injected_text},
+                    "subject": injected_text,
+                }],
+            }), encoding="utf-8")
+
+            self.assertEqual(cli_main(["import-candidates", "--project-root", str(root), "--candidates", str(candidates_path)]), 0)
+            review = (root / ".pixsembly" / "assets" / "assets-review.md").read_text(encoding="utf-8")
+            self.assertEqual(cli_main(["review", "--project-root", str(root), "--confirm", "home-logo"]), 0)
+            self.assertEqual(cli_main(["write-prompts", "--project-root", str(root)]), 0)
+            summary = (root / ".pixsembly" / "assets" / "reports" / "assets-summary.md").read_text(encoding="utf-8")
+
+            for rendered in (review, summary):
+                with self.subTest(rendered=rendered[:20]):
+                    self.assertNotIn("[x](url)", rendered)
+                    self.assertNotIn("<script>", rendered)
+                    self.assertNotIn("![](bad.png)", rendered)
+                    self.assertIn(r"\[x\]\(url\)", rendered)
+                    self.assertIn(r"\<script\>", rendered)
+                    self.assertIn(r"\!\[\]\(bad.png\)", rendered)
 
     def test_cli_init_rejects_unsafe_screen_id(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -839,6 +889,54 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
         plan = valid_plan_with_asset()
         plan["screens"][0]["assets"][0]["storage"]["copied_from_pixsembly"] = "false"
         with self.assertRaisesRegex(PixsemblyError, "copied_from_pixsembly"):
+            validate_plan(plan)
+
+    def test_validate_plan_rejects_unsafe_default_storage_paths(self) -> None:
+        for default_path in ("../x.png", "/tmp/x.png"):
+            with self.subTest(default_path=default_path):
+                plan = valid_plan_with_asset()
+                plan["screens"][0]["assets"][0]["storage"]["default_path"] = default_path
+
+                with self.assertRaisesRegex(PixsemblyError, "default_path"):
+                    validate_plan(plan)
+
+    def test_validate_plan_rejects_raw_storage_outside_screen_raw_directory(self) -> None:
+        plan = valid_plan_with_asset()
+        plan["screens"][0]["assets"][0]["storage"]["raw_path"] = "assets/generated/home/home-logo.png"
+
+        with self.assertRaisesRegex(PixsemblyError, "raw_path"):
+            validate_plan(plan)
+
+    def test_validate_plan_rejects_unsafe_user_requested_storage_path(self) -> None:
+        for user_requested_path in (".git/hooks/x", "../x.png"):
+            with self.subTest(user_requested_path=user_requested_path):
+                plan = valid_plan_with_asset()
+                storage = plan["screens"][0]["assets"][0]["storage"]
+                storage["user_requested_path"] = user_requested_path
+                storage["final_path"] = user_requested_path
+
+                with self.assertRaisesRegex(PixsemblyError, "user_requested_path"):
+                    validate_plan(plan)
+
+    def test_validate_plan_rejects_duplicate_asset_ids_across_screens(self) -> None:
+        plan = valid_plan_with_asset()
+        second_screen = {
+            "id": "settings",
+            "source_image": "/abs/settings.png",
+            "width": 100,
+            "height": 100,
+            "checksum": "sha256:" + "b" * 64,
+            "assets": [json.loads(json.dumps(plan["screens"][0]["assets"][0]))],
+        }
+        asset = second_screen["assets"][0]
+        asset["reference_crop"] = "assets/refs/settings/home-logo-crop.png"
+        asset["prompt_file"] = "assets/asset-prompts/settings/home-logo.md"
+        asset["storage"]["default_path"] = "assets/generated/settings/home-logo.png"
+        asset["storage"]["raw_path"] = "assets/generated/settings/raw/home-logo.png"
+        asset["storage"]["final_path"] = "assets/generated/settings/home-logo.png"
+        plan["screens"].append(second_screen)
+
+        with self.assertRaisesRegex(PixsemblyError, "duplicate asset id"):
             validate_plan(plan)
 
     def test_validate_plan_rejects_malformed_rejected_colors(self) -> None:

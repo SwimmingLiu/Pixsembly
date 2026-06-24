@@ -165,6 +165,25 @@ def single_line_text(value: Any) -> str:
     return " ".join(str(value).replace("\r", " ").replace("\n", " ").split())
 
 
+def markdown_escape_text(value: Any) -> str:
+    text = single_line_text(value)
+    replacements = (
+        ("\\", "\\\\"),
+        ("`", "\\`"),
+        ("[", "\\["),
+        ("]", "\\]"),
+        ("(", "\\("),
+        (")", "\\)"),
+        ("<", "\\<"),
+        (">", "\\>"),
+        ("!", "\\!"),
+        ("#", "\\#"),
+    )
+    for old, new in replacements:
+        text = text.replace(old, new)
+    return text
+
+
 def screen_by_id(plan: dict[str, Any], screen_id: str) -> dict[str, Any]:
     for screen in plan.get("screens", []):
         if screen.get("id") == screen_id:
@@ -310,7 +329,15 @@ def validate_background_strategy(strategy: dict[str, Any]) -> None:
             raise PixsemblyError("opaque assets must use opaque mode")
 
 
-def validate_storage(storage: dict[str, Any]) -> None:
+def validate_storage_path_under(value: str, *, field_name: str, expected_prefix: tuple[str, ...]) -> None:
+    path = Path(value)
+    if path.is_absolute() or ".." in path.parts:
+        raise PixsemblyError(f"asset.storage.{field_name} must be a safe relative path")
+    if path.parts[:len(expected_prefix)] != expected_prefix or len(path.parts) <= len(expected_prefix):
+        raise PixsemblyError(f"asset.storage.{field_name} must be under {'/'.join(expected_prefix)}/")
+
+
+def validate_storage(storage: dict[str, Any], *, screen_id: str) -> None:
     if not isinstance(storage, dict):
         raise PixsemblyError("asset.storage must be a dict")
     for field in ("default_path", "raw_path", "user_requested_path", "final_path"):
@@ -322,6 +349,23 @@ def validate_storage(storage: dict[str, Any]) -> None:
         raise PixsemblyError("asset.storage missing field: copied_from_pixsembly")
     if not isinstance(storage["copied_from_pixsembly"], bool):
         raise PixsemblyError("asset.storage.copied_from_pixsembly must be a boolean")
+    generated_prefix = ("assets", "generated", screen_id)
+    raw_prefix = ("assets", "generated", screen_id, "raw")
+    validate_storage_path_under(storage["default_path"], field_name="default_path", expected_prefix=generated_prefix)
+    validate_storage_path_under(storage["raw_path"], field_name="raw_path", expected_prefix=raw_prefix)
+    user_requested_path = storage["user_requested_path"]
+    final_path = storage["final_path"]
+    if user_requested_path:
+        try:
+            validate_export_path(user_requested_path)
+        except PixsemblyError as exc:
+            raise PixsemblyError(f"asset.storage.user_requested_path is invalid: {exc}") from exc
+        try:
+            validate_export_path(final_path)
+        except PixsemblyError as exc:
+            raise PixsemblyError(f"asset.storage.final_path is invalid: {exc}") from exc
+    else:
+        validate_storage_path_under(final_path, field_name="final_path", expected_prefix=generated_prefix)
 
 
 def validate_internal_asset_path(value: Any, *, field_name: str, expected_prefix: tuple[str, ...]) -> str:
@@ -347,7 +391,7 @@ def validate_asset(asset: dict[str, Any], *, screen: dict[str, Any]) -> None:
     validate_str(asset["category"], field_name="asset.category")
     validate_str(asset["status"], field_name="asset.status")
     validate_str(asset["rationale"], field_name="asset.rationale")
-    validate_storage(asset["storage"])
+    validate_storage(asset["storage"], screen_id=screen_id)
     validate_internal_asset_path(asset["reference_crop"], field_name="reference_crop", expected_prefix=("assets", "refs", screen_id))
     validate_internal_asset_path(asset["prompt_file"], field_name="prompt_file", expected_prefix=("assets", "asset-prompts", screen_id))
     if asset["status"] not in VALID_STATUSES:
@@ -367,6 +411,7 @@ def validate_plan(plan: dict[str, Any]) -> None:
     if not isinstance(plan.get("screens"), list) or not plan["screens"]:
         raise PixsemblyError("plan.screens must be a non-empty list")
     screen_ids = set()
+    plan_asset_ids = set()
     for screen in plan["screens"]:
         if not isinstance(screen, dict):
             raise PixsemblyError("screen must be a dict")
@@ -387,6 +432,9 @@ def validate_plan(plan: dict[str, Any]) -> None:
         for asset in screen["assets"]:
             validate_asset(asset, screen=screen)
             asset_id = asset["id"]
+            if asset_id in plan_asset_ids:
+                raise PixsemblyError(f"duplicate asset id: {asset_id}")
+            plan_asset_ids.add(asset_id)
             if asset_id in asset_ids:
                 raise PixsemblyError(f"duplicate asset id in screen {screen_id}: {asset_id}")
             asset_ids.add(asset_id)
@@ -522,10 +570,10 @@ def render_review_markdown(plan: dict[str, Any]) -> str:
             strategy = asset["background_strategy"]
             storage = asset["storage"]
             bbox = asset.get("source_bbox")
-            label = single_line_text(asset.get("label", ""))
-            category = single_line_text(asset["category"])
-            rationale = single_line_text(asset["rationale"])
-            subject = single_line_text(asset.get("subject", ""))
+            label = markdown_escape_text(asset.get("label", ""))
+            category = markdown_escape_text(asset["category"])
+            rationale = markdown_escape_text(asset["rationale"])
+            subject = markdown_escape_text(asset.get("subject", ""))
             if bbox:
                 bounds = f"x={bbox['x']}, y={bbox['y']}, w={bbox['width']}, h={bbox['height']}"
             else:
@@ -622,17 +670,17 @@ def render_summary(plan: dict[str, Any]) -> str:
                 "",
                 f"Screen: {screen['id']}",
                 f"Status: {asset['status']}",
-                f"Label: {single_line_text(asset.get('label', ''))}",
-                f"Category: {single_line_text(asset['category'])}",
-                f"Subject: {single_line_text(asset.get('subject', ''))}",
-                f"Asset rationale: {single_line_text(asset['rationale'])}",
+                f"Label: {markdown_escape_text(asset.get('label', ''))}",
+                f"Category: {markdown_escape_text(asset['category'])}",
+                f"Subject: {markdown_escape_text(asset.get('subject', ''))}",
+                f"Asset rationale: {markdown_escape_text(asset['rationale'])}",
                 f"Background mode: {single_line_text(strategy.get('mode', ''))}",
                 f"Needs transparency: {strategy['needs_transparency']}",
             ])
             if strategy.get("color"):
                 lines.append(f"Key color: {str(strategy['color']).lower()}")
             if strategy.get("reason"):
-                lines.append(f"Reason: {single_line_text(strategy['reason'])}")
+                lines.append(f"Reason: {markdown_escape_text(strategy['reason'])}")
             lines.extend([
                 f"Prompt file: {single_line_text(asset.get('prompt_file', ''))}",
                 f"Reference crop: {single_line_text(asset.get('reference_crop', ''))}",
@@ -641,7 +689,7 @@ def render_summary(plan: dict[str, Any]) -> str:
             ])
             bbox = asset.get("source_bbox")
             if bbox:
-                lines.append(f"Reconstruction notes: source bbox x={bbox['x']}, y={bbox['y']}, w={bbox['width']}, h={bbox['height']}; purpose={single_line_text(bbox.get('purpose', ''))}")
+                lines.append(f"Reconstruction notes: source bbox x={bbox['x']}, y={bbox['y']}, w={bbox['width']}, h={bbox['height']}; purpose={markdown_escape_text(bbox.get('purpose', ''))}")
             else:
                 lines.append("Reconstruction notes: no source bbox recorded.")
             lines.append("")
@@ -655,8 +703,8 @@ def render_summary(plan: dict[str, Any]) -> str:
                 continue
             rejected_count += 1
             lines.extend([
-                f"- {asset['id']} ({screen['id']}): {single_line_text(asset.get('label', ''))}",
-                f"  Reason: {single_line_text(asset['rationale'])}",
+                f"- {asset['id']} ({screen['id']}): {markdown_escape_text(asset.get('label', ''))}",
+                f"  Reason: {markdown_escape_text(asset['rationale'])}",
             ])
     if rejected_count == 0:
         lines.append("No rejected candidates.")
@@ -698,14 +746,14 @@ def command_import_candidates(args: argparse.Namespace) -> int:
     raw_assets = candidates.get("assets")
     if not isinstance(raw_assets, list):
         raise PixsemblyError("candidates.assets must be a list")
-    existing_ids = {asset["id"] for asset in screen.get("assets", [])}
+    existing_ids = {asset["id"] for existing_screen in plan.get("screens", []) for asset in existing_screen.get("assets", [])}
     imported_ids: set[str] = set()
     normalized_assets = []
     for raw_asset in raw_assets:
         asset = normalize_asset(raw_asset, screen=screen, review_round=plan["review_round"])
         asset_id = asset["id"]
         if asset_id in existing_ids:
-            raise PixsemblyError(f"duplicate asset id in screen {screen_id}: {asset_id}")
+            raise PixsemblyError(f"duplicate asset id in plan: {asset_id}")
         if asset_id in imported_ids:
             raise PixsemblyError(f"duplicate asset id in import file: {asset_id}")
         imported_ids.add(asset_id)
@@ -728,6 +776,8 @@ def command_review(args: argparse.Namespace) -> int:
     exports = [parse_assignment(raw) for raw in args.export]
     confirm_ids = set(args.confirm)
     reject_ids = set(args.reject)
+    if not args.confirm and not args.reject and not args.export:
+        raise PixsemblyError("review requires at least one --confirm, --reject, or --export action")
     conflicting_ids = sorted(confirm_ids & reject_ids)
     if conflicting_ids:
         raise PixsemblyError(f"conflicting confirm and reject actions for asset id: {conflicting_ids[0]}")
