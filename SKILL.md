@@ -60,6 +60,44 @@ Use `scripts/ask_draw.sh` only when built-in image generation is unavailable, wh
 
 ---
 
+## Pixsembly 素材拆分阶段
+
+当用户已经确认设计稿图片，并希望拆分其中需要素材化的复杂视觉元素时，使用 `scripts/pixsembly_assets.py` 管理第二阶段产物。
+
+默认规则：
+
+- 完整源图不持久复制到 `.pixsembly/`。
+- 所有阶段产物默认写入 `.pixsembly/assets/`。
+- 核心计划文件是 `.pixsembly/assets/assets-plan.json`。
+- 人工审核文档是 `.pixsembly/assets/assets-review.md`。
+- 最终素材默认写入 `.pixsembly/assets/generated/<screen-id>/<asset-id>.png`。
+- 生成素材图片只包含被拆分出来的元素本体，不保持原页面位置。
+- `source_bbox` 只用于裁参考图、审核定位和第三阶段初始布局参考。
+- 默认 key color 候选不包含 `#ffffff`。
+
+典型命令：
+
+```bash
+scripts/pixsembly_assets.py init \
+  --project-root /path/to/user-project \
+  --project-name demo \
+  --screen home=/absolute/path/to/home.png
+
+scripts/pixsembly_assets.py import-candidates \
+  --project-root /path/to/user-project \
+  --candidates /path/to/candidates.json
+
+scripts/pixsembly_assets.py review \
+  --project-root /path/to/user-project \
+  --confirm home-hero-illustration
+
+scripts/pixsembly_assets.py crop-refs --project-root /path/to/user-project
+scripts/pixsembly_assets.py write-prompts --project-root /path/to/user-project
+scripts/pixsembly_assets.py generate --project-root /path/to/user-project --dry-run
+```
+
+---
+
 ## 构建提示词
 
 ### 两种经过验证有效的写法

@@ -67,6 +67,15 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
         }), encoding="utf-8")
         self.assertEqual(cli_main(["import-candidates", "--project-root", str(root), "--candidates", str(candidates_path)]), 0)
 
+    def test_skill_document_mentions_pixsembly_assets_tool(self) -> None:
+        text = Path("SKILL.md").read_text(encoding="utf-8")
+
+        self.assertIn("pixsembly_assets.py", text)
+        self.assertIn(".pixsembly/assets/assets-plan.json", text)
+        self.assertIn("完整源图不持久复制到 `.pixsembly/`", text)
+        self.assertIn("生成素材图片只包含被拆分出来的元素本体", text)
+        self.assertIn("默认 key color 候选不包含 `#ffffff`", text)
+
     def test_default_paths_live_under_pixsembly_without_source_directory(self) -> None:
         paths = default_paths(Path("/project"))
 
