@@ -58,8 +58,14 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
             validate_source_bbox({"x": 10, "y": 10, "width": 1, "height": 20}, canvas_width=100, canvas_height=100)
 
     def test_validate_source_bbox_rejects_malformed_values(self) -> None:
-        with self.assertRaisesRegex(PixsemblyError, "integer"):
-            validate_source_bbox({"x": "bad", "y": 1, "width": 10, "height": 10}, canvas_width=100, canvas_height=100)
+        for x_value in ("bad", 10.9, True, "10"):
+            with self.subTest(x_value=x_value):
+                with self.assertRaisesRegex(PixsemblyError, "integers"):
+                    validate_source_bbox(
+                        {"x": x_value, "y": 1, "width": 10, "height": 10},
+                        canvas_width=100,
+                        canvas_height=100,
+                    )
 
     def test_build_empty_plan_uses_project_metadata_and_screens(self) -> None:
         screen = {
