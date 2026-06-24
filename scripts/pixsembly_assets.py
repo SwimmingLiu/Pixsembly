@@ -159,6 +159,10 @@ def validate_int(value: Any, *, field_name: str) -> int:
     return value
 
 
+def single_line_text(value: Any) -> str:
+    return " ".join(str(value).replace("\r", " ").replace("\n", " ").split())
+
+
 def screen_by_id(plan: dict[str, Any], screen_id: str) -> dict[str, Any]:
     for screen in plan.get("screens", []):
         if screen.get("id") == screen_id:
@@ -193,12 +197,21 @@ def normalize_background_strategy(raw_strategy: Any) -> dict[str, Any]:
         raise PixsemblyError("background_strategy.needs_transparency must be a boolean")
     mode = raw_strategy.get("mode", "key_color" if needs_transparency else "opaque")
     color = str(raw_strategy.get("color", DEFAULT_KEY_COLORS[0])).lower()
+    candidate_colors = raw_strategy.get("candidate_colors", DEFAULT_KEY_COLORS)
+    rejected_colors = raw_strategy.get("rejected_colors", [])
+    if not isinstance(candidate_colors, list):
+        raise PixsemblyError("background_strategy.candidate_colors must be a list")
+    if not isinstance(rejected_colors, list):
+        raise PixsemblyError("background_strategy.rejected_colors must be a list")
+    for index, rejected_color in enumerate(rejected_colors):
+        if not isinstance(rejected_color, dict):
+            raise PixsemblyError(f"background_strategy.rejected_colors[{index}] must be a dict")
     strategy = {
         "needs_transparency": needs_transparency,
         "mode": mode,
         "color": color,
-        "candidate_colors": list(raw_strategy.get("candidate_colors", DEFAULT_KEY_COLORS)),
-        "rejected_colors": list(raw_strategy.get("rejected_colors", [])),
+        "candidate_colors": list(candidate_colors),
+        "rejected_colors": list(rejected_colors),
         "reason": raw_strategy.get("reason", "Imported candidate did not include a background strategy reason."),
     }
     validate_background_strategy(strategy)
@@ -267,6 +280,20 @@ def validate_background_strategy(strategy: dict[str, Any]) -> None:
             raise PixsemblyError("opaque assets must use opaque mode")
 
 
+def validate_storage(storage: dict[str, Any]) -> None:
+    if not isinstance(storage, dict):
+        raise PixsemblyError("asset.storage must be a dict")
+    for field in ("default_path", "raw_path", "user_requested_path", "final_path"):
+        if field not in storage:
+            raise PixsemblyError(f"asset.storage missing field: {field}")
+        if not isinstance(storage[field], str):
+            raise PixsemblyError(f"asset.storage.{field} must be a string")
+    if "copied_from_pixsembly" not in storage:
+        raise PixsemblyError("asset.storage missing field: copied_from_pixsembly")
+    if not isinstance(storage["copied_from_pixsembly"], bool):
+        raise PixsemblyError("asset.storage.copied_from_pixsembly must be a boolean")
+
+
 def validate_asset(asset: dict[str, Any], *, screen: dict[str, Any]) -> None:
     if not isinstance(asset, dict):
         raise PixsemblyError("asset must be a dict")
@@ -278,8 +305,7 @@ def validate_asset(asset: dict[str, Any], *, screen: dict[str, Any]) -> None:
     validate_str(asset["category"], field_name="asset.category")
     validate_str(asset["status"], field_name="asset.status")
     validate_str(asset["rationale"], field_name="asset.rationale")
-    if not isinstance(asset["storage"], dict):
-        raise PixsemblyError("asset.storage must be a dict")
+    validate_storage(asset["storage"])
     if asset["status"] not in VALID_STATUSES:
         raise PixsemblyError(f"invalid asset status: {asset['status']}")
     if "source_bbox" in asset:
@@ -356,6 +382,10 @@ def render_review_markdown(plan: dict[str, Any]) -> str:
             strategy = asset["background_strategy"]
             storage = asset["storage"]
             bbox = asset.get("source_bbox")
+            label = single_line_text(asset.get("label", ""))
+            category = single_line_text(asset["category"])
+            rationale = single_line_text(asset["rationale"])
+            subject = single_line_text(asset.get("subject", ""))
             if bbox:
                 bounds = f"x={bbox['x']}, y={bbox['y']}, w={bbox['width']}, h={bbox['height']}"
             else:
@@ -363,8 +393,9 @@ def render_review_markdown(plan: dict[str, Any]) -> str:
             lines.extend([
                 f"### {asset['id']}",
                 "",
+                f"Label: {label}",
                 f"Status: {asset['status']}",
-                f"Category: {asset['category']}",
+                f"Category: {category}",
                 f"Bounds: {bounds}",
                 f"Transparency: {strategy['needs_transparency']}",
                 f"Key color: {strategy.get('color', '')}",
@@ -372,9 +403,11 @@ def render_review_markdown(plan: dict[str, Any]) -> str:
                 f"Raw storage: {storage['raw_path']}",
                 f"Reference crop: {asset.get('reference_crop', '')}",
                 f"Prompt file: {asset.get('prompt_file', '')}",
-                f"Rationale: {asset['rationale']}",
-                "",
+                f"Rationale: {rationale}",
             ])
+            if subject:
+                lines.append(f"Subject: {subject}")
+            lines.append("")
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -406,6 +439,8 @@ def command_import_candidates(args: argparse.Namespace) -> int:
     plan = read_json(paths.assets_plan)
     validate_plan(plan)
     candidates = read_json(Path(args.candidates))
+    if not isinstance(candidates, dict):
+        raise PixsemblyError("candidates file must contain a JSON object")
     screen_id = validate_safe_slug(candidates.get("screen_id"), field_name="screen id")
     screen = screen_by_id(plan, screen_id)
     raw_assets = candidates.get("assets")

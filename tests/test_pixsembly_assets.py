@@ -262,6 +262,71 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
 
             self.assertEqual(exit_code, 1)
 
+    def test_import_candidates_rejects_non_dict_candidate_json(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image_path = root / "home.png"
+            candidates_path = root / "candidates.json"
+            Image.new("RGB", (100, 80), "#345678").save(image_path)
+            self.assertEqual(cli_main(["init", "--project-root", str(root), "--project-name", "demo", "--screen", f"home={image_path}"]), 0)
+            candidates_path.write_text("[]", encoding="utf-8")
+
+            with contextlib.redirect_stderr(io.StringIO()):
+                exit_code = cli_main(["import-candidates", "--project-root", str(root), "--candidates", str(candidates_path)])
+
+            self.assertEqual(exit_code, 1)
+
+    def test_import_candidates_rejects_null_candidate_colors(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image_path = root / "home.png"
+            candidates_path = root / "candidates.json"
+            Image.new("RGB", (100, 80), "#345678").save(image_path)
+            self.assertEqual(cli_main(["init", "--project-root", str(root), "--project-name", "demo", "--screen", f"home={image_path}"]), 0)
+            candidates_path.write_text(json.dumps({
+                "screen_id": "home",
+                "assets": [{
+                    "id": "hero-art",
+                    "label": "Hero illustration",
+                    "category": "complex_illustration",
+                    "source_bbox": {"x": 10, "y": 12, "width": 30, "height": 20},
+                    "rationale": "Glass hero art should be generated as a standalone asset.",
+                    "background_strategy": {"needs_transparency": True, "mode": "key_color", "color": "#ff00ff", "candidate_colors": None},
+                }],
+            }), encoding="utf-8")
+
+            with contextlib.redirect_stderr(io.StringIO()):
+                exit_code = cli_main(["import-candidates", "--project-root", str(root), "--candidates", str(candidates_path)])
+
+            self.assertEqual(exit_code, 1)
+
+    def test_import_candidates_flattens_review_markdown_text(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image_path = root / "home.png"
+            candidates_path = root / "candidates.json"
+            Image.new("RGB", (100, 80), "#345678").save(image_path)
+            self.assertEqual(cli_main(["init", "--project-root", str(root), "--project-name", "demo", "--screen", f"home={image_path}"]), 0)
+            candidates_path.write_text(json.dumps({
+                "screen_id": "home",
+                "assets": [{
+                    "id": "hero-art",
+                    "label": "Hero\nLabel",
+                    "category": "complex_illustration",
+                    "source_bbox": {"x": 10, "y": 12, "width": 30, "height": 20},
+                    "rationale": "Glass hero art.\n## Injected",
+                    "background_strategy": {"needs_transparency": True, "mode": "key_color", "color": "#ff00ff"},
+                    "subject": "Subject\n## Injected Subject",
+                }],
+            }), encoding="utf-8")
+
+            self.assertEqual(cli_main(["import-candidates", "--project-root", str(root), "--candidates", str(candidates_path)]), 0)
+
+            review = (root / ".pixsembly" / "assets" / "assets-review.md").read_text(encoding="utf-8")
+            self.assertNotIn("\n## Injected\n", review)
+            self.assertNotIn("\n## Injected Subject\n", review)
+            self.assertIn("Rationale: Glass hero art. ## Injected", review)
+
     def test_cli_init_rejects_unsafe_screen_id(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -301,6 +366,21 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
         ])
 
         with self.assertRaisesRegex(PixsemblyError, "duplicate screen id"):
+            validate_plan(plan)
+
+    def test_validate_plan_rejects_invalid_asset_storage(self) -> None:
+        required_storage_keys = ("default_path", "raw_path", "user_requested_path", "final_path", "copied_from_pixsembly")
+        for key in required_storage_keys:
+            with self.subTest(missing=key):
+                plan = valid_plan_with_asset()
+                del plan["screens"][0]["assets"][0]["storage"][key]
+
+                with self.assertRaisesRegex(PixsemblyError, "storage"):
+                    validate_plan(plan)
+
+        plan = valid_plan_with_asset()
+        plan["screens"][0]["assets"][0]["storage"]["copied_from_pixsembly"] = "false"
+        with self.assertRaisesRegex(PixsemblyError, "copied_from_pixsembly"):
             validate_plan(plan)
 
     def test_validate_plan_rejects_malformed_screen_and_asset_shapes(self) -> None:
