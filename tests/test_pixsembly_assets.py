@@ -11,8 +11,10 @@ from scripts.pixsembly_assets import (
     DEFAULT_KEY_COLORS,
     PixsemblyError,
     build_empty_plan,
+    cli_main,
     default_paths,
     image_metadata,
+    validate_plan,
     validate_source_bbox,
 )
 
@@ -84,6 +86,56 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
         self.assertEqual(plan["project_name"], "demo")
         self.assertEqual(plan["screens"][0]["id"], "home")
         self.assertEqual(plan["screens"][0]["assets"], [])
+
+    def test_cli_init_writes_project_and_empty_plan(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image_path = root / "Home Screen.png"
+            Image.new("RGB", (64, 40), "#123456").save(image_path)
+
+            exit_code = cli_main([
+                "init",
+                "--project-root",
+                str(root),
+                "--project-name",
+                "demo",
+                "--screen",
+                f"home={image_path}",
+            ])
+
+            self.assertEqual(exit_code, 0)
+            project_json = json.loads((root / ".pixsembly" / "project.json").read_text(encoding="utf-8"))
+            plan_json = json.loads((root / ".pixsembly" / "assets" / "assets-plan.json").read_text(encoding="utf-8"))
+            self.assertEqual(project_json["project_name"], "demo")
+            self.assertEqual(project_json["stage"], "assets")
+            self.assertEqual(project_json["screens"][0]["id"], "home")
+            self.assertEqual(plan_json["screens"][0]["assets"], [])
+            self.assertFalse((root / ".pixsembly" / "source").exists())
+
+    def test_validate_plan_rejects_white_key_color(self) -> None:
+        plan = build_empty_plan(project_name="demo", screens=[{
+            "id": "home",
+            "source_image": "/abs/home.png",
+            "width": 100,
+            "height": 100,
+            "checksum": "sha256:" + "a" * 64,
+        }])
+        plan["screens"][0]["assets"].append({
+            "id": "home-logo",
+            "label": "Logo",
+            "category": "logo",
+            "status": "confirmed",
+            "source_bbox": {"x": 1, "y": 1, "width": 10, "height": 10, "purpose": "reference_crop_and_reconstruction_hint"},
+            "rationale": "Brand mark should be preserved.",
+            "background_strategy": {"needs_transparency": True, "mode": "key_color", "color": "#ffffff"},
+            "storage": {"default_path": "assets/generated/home/home-logo.png", "raw_path": "assets/generated/home/raw/home-logo.png", "user_requested_path": "", "final_path": "assets/generated/home/home-logo.png", "copied_from_pixsembly": False},
+            "reference_crop": "assets/refs/home/home-logo-crop.png",
+            "prompt_file": "assets/asset-prompts/home/home-logo.md",
+            "history": [],
+        })
+
+        with self.assertRaisesRegex(PixsemblyError, "#ffffff"):
+            validate_plan(plan)
 
 
 if __name__ == "__main__":

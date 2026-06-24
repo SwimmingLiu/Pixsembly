@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -135,3 +137,109 @@ def build_empty_plan(*, project_name: str, screens: list[dict[str, Any]]) -> dic
         "project_name": project_name,
         "screens": [{**screen, "assets": list(screen.get("assets", []))} for screen in screens],
     }
+
+
+def screen_by_id(plan: dict[str, Any], screen_id: str) -> dict[str, Any]:
+    for screen in plan.get("screens", []):
+        if screen.get("id") == screen_id:
+            return screen
+    raise PixsemblyError(f"unknown screen id: {screen_id}")
+
+
+def validate_background_strategy(strategy: dict[str, Any]) -> None:
+    if "needs_transparency" not in strategy:
+        raise PixsemblyError("background_strategy.needs_transparency is required")
+    if strategy.get("needs_transparency") is True:
+        if strategy.get("mode") != "key_color":
+            raise PixsemblyError("transparent assets must use key_color mode")
+        color = str(strategy.get("color", "")).lower()
+        if color == "#ffffff":
+            raise PixsemblyError("#ffffff is not allowed as a default key color")
+        if color not in DEFAULT_KEY_COLORS:
+            raise PixsemblyError(f"unsupported key color: {color}")
+    else:
+        if strategy.get("mode") != "opaque":
+            raise PixsemblyError("opaque assets must use opaque mode")
+
+
+def validate_asset(asset: dict[str, Any], *, screen: dict[str, Any]) -> None:
+    for field in ("id", "label", "category", "status", "rationale", "background_strategy", "storage"):
+        if field not in asset:
+            raise PixsemblyError(f"asset {asset.get('id', '<unknown>')} missing field: {field}")
+    if asset["status"] not in VALID_STATUSES:
+        raise PixsemblyError(f"invalid asset status: {asset['status']}")
+    if "source_bbox" in asset:
+        validate_source_bbox(asset["source_bbox"], canvas_width=int(screen["width"]), canvas_height=int(screen["height"]))
+    validate_background_strategy(asset["background_strategy"])
+
+
+def validate_plan(plan: dict[str, Any]) -> None:
+    if plan.get("stage") != "assets":
+        raise PixsemblyError("plan.stage must be assets")
+    if not isinstance(plan.get("screens"), list) or not plan["screens"]:
+        raise PixsemblyError("plan.screens must be a non-empty list")
+    for screen in plan["screens"]:
+        for field in ("id", "source_image", "width", "height", "checksum", "assets"):
+            if field not in screen:
+                raise PixsemblyError(f"screen missing field: {field}")
+        for asset in screen["assets"]:
+            validate_asset(asset, screen=screen)
+
+
+def parse_screen_arg(raw: str) -> tuple[str, Path]:
+    if "=" not in raw:
+        raise PixsemblyError("--screen must look like screen-id=/path/to/image.png")
+    screen_id, path = raw.split("=", 1)
+    screen_id = screen_id.strip()
+    if not screen_id:
+        raise PixsemblyError("screen id cannot be empty")
+    return screen_id, Path(path)
+
+
+def command_init(args: argparse.Namespace) -> int:
+    paths = default_paths(Path(args.project_root))
+    ensure_workspace(paths)
+    screens = []
+    for raw in args.screen:
+        screen_id, image_path = parse_screen_arg(raw)
+        metadata = image_metadata(image_path)
+        metadata["id"] = screen_id
+        screens.append(metadata)
+    plan = build_empty_plan(project_name=args.project_name, screens=screens)
+    validate_plan(plan)
+    project = {
+        "project_name": args.project_name,
+        "stage": "assets",
+        "screens": [{key: screen[key] for key in ("id", "source_image", "width", "height", "checksum")} for screen in screens],
+    }
+    write_json(paths.project_json, project)
+    write_json(paths.assets_plan, plan)
+    print(f"wrote {paths.project_json}")
+    print(f"wrote {paths.assets_plan}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Manage Pixsembly asset-stage plans.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    init = sub.add_parser("init", help="Create .pixsembly project metadata and an empty assets plan.")
+    init.add_argument("--project-root", default=".")
+    init.add_argument("--project-name", required=True)
+    init.add_argument("--screen", action="append", required=True, help="screen-id=/path/to/mockup.png")
+    return parser
+
+
+def cli_main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "init":
+            return command_init(args)
+        raise PixsemblyError(f"unknown command: {args.command}")
+    except PixsemblyError as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(cli_main())
