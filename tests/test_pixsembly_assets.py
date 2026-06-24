@@ -300,6 +300,30 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
 
             self.assertEqual(exit_code, 1)
 
+    def test_import_candidates_rejects_malformed_candidate_color_items(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image_path = root / "home.png"
+            candidates_path = root / "candidates.json"
+            Image.new("RGB", (100, 80), "#345678").save(image_path)
+            self.assertEqual(cli_main(["init", "--project-root", str(root), "--project-name", "demo", "--screen", f"home={image_path}"]), 0)
+            candidates_path.write_text(json.dumps({
+                "screen_id": "home",
+                "assets": [{
+                    "id": "hero-art",
+                    "label": "Hero illustration",
+                    "category": "complex_illustration",
+                    "source_bbox": {"x": 10, "y": 12, "width": 30, "height": 20},
+                    "rationale": "Glass hero art should be generated as a standalone asset.",
+                    "background_strategy": {"needs_transparency": True, "mode": "key_color", "color": "#ff00ff", "candidate_colors": [None, 3]},
+                }],
+            }), encoding="utf-8")
+
+            with contextlib.redirect_stderr(io.StringIO()):
+                exit_code = cli_main(["import-candidates", "--project-root", str(root), "--candidates", str(candidates_path)])
+
+            self.assertEqual(exit_code, 1)
+
     def test_import_candidates_flattens_review_markdown_text(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -381,6 +405,17 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
         plan = valid_plan_with_asset()
         plan["screens"][0]["assets"][0]["storage"]["copied_from_pixsembly"] = "false"
         with self.assertRaisesRegex(PixsemblyError, "copied_from_pixsembly"):
+            validate_plan(plan)
+
+    def test_validate_plan_rejects_malformed_rejected_colors(self) -> None:
+        plan = valid_plan_with_asset()
+        plan["screens"][0]["assets"][0]["background_strategy"]["rejected_colors"] = [{}]
+        with self.assertRaisesRegex(PixsemblyError, "rejected_colors"):
+            validate_plan(plan)
+
+        plan = valid_plan_with_asset()
+        plan["screens"][0]["assets"][0]["background_strategy"]["rejected_colors"] = [{"color": "#00ff00", "reason": 7}]
+        with self.assertRaisesRegex(PixsemblyError, "rejected_colors"):
             validate_plan(plan)
 
     def test_validate_plan_rejects_malformed_screen_and_asset_shapes(self) -> None:

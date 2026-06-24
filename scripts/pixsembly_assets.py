@@ -264,6 +264,26 @@ def validate_background_strategy(strategy: dict[str, Any]) -> None:
         raise PixsemblyError("background_strategy must be a dict")
     if "needs_transparency" not in strategy:
         raise PixsemblyError("background_strategy.needs_transparency is required")
+    candidate_colors = strategy.get("candidate_colors", DEFAULT_KEY_COLORS)
+    rejected_colors = strategy.get("rejected_colors", [])
+    if not isinstance(candidate_colors, list):
+        raise PixsemblyError("background_strategy.candidate_colors must be a list")
+    for index, candidate_color in enumerate(candidate_colors):
+        if not isinstance(candidate_color, str):
+            raise PixsemblyError(f"background_strategy.candidate_colors[{index}] must be a string")
+        if candidate_color.lower() not in DEFAULT_KEY_COLORS:
+            raise PixsemblyError(f"unsupported candidate color: {candidate_color}")
+    if not isinstance(rejected_colors, list):
+        raise PixsemblyError("background_strategy.rejected_colors must be a list")
+    for index, rejected_color in enumerate(rejected_colors):
+        if not isinstance(rejected_color, dict):
+            raise PixsemblyError(f"background_strategy.rejected_colors[{index}] must be a dict")
+        if not isinstance(rejected_color.get("color"), str):
+            raise PixsemblyError(f"background_strategy.rejected_colors[{index}].color must be a string")
+        if rejected_color["color"].lower() not in DEFAULT_KEY_COLORS:
+            raise PixsemblyError(f"unsupported rejected color: {rejected_color['color']}")
+        if not isinstance(rejected_color.get("reason"), str):
+            raise PixsemblyError(f"background_strategy.rejected_colors[{index}].reason must be a string")
     needs_transparency = strategy["needs_transparency"]
     if not isinstance(needs_transparency, bool):
         raise PixsemblyError("background_strategy.needs_transparency must be a boolean")
