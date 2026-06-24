@@ -9,6 +9,8 @@ description: Use when a confirmed UI mockup or design screenshot needs complex v
 
 Use this skill for Pixsembly stage 2: turning an existing design image into a reviewed asset split plan, prompt files, generated asset images, and a Markdown summary. The goal is not to preserve each element's original page position in the generated asset image. Each generated asset should contain only the extracted element itself.
 
+This skill is self-contained. Resolve `scripts/pixsembly_assets.py` relative to this `SKILL.md`, not relative to the user's project root.
+
 ## When To Use
 
 Use this when the user already has one or more UI design images and wants to:
@@ -75,7 +77,7 @@ Do not use this for the first-stage UI mockup ideation flow, or for final HTML/C
 Initialize a Pixsembly asset workspace:
 
 ```bash
-scripts/pixsembly_assets.py init \
+<skill-dir>/scripts/pixsembly_assets.py init \
   --project-root /path/to/user-project \
   --project-name demo \
   --screen home=/absolute/path/to/home.png
@@ -84,7 +86,7 @@ scripts/pixsembly_assets.py init \
 Import candidates:
 
 ```bash
-scripts/pixsembly_assets.py import-candidates \
+<skill-dir>/scripts/pixsembly_assets.py import-candidates \
   --project-root /path/to/user-project \
   --candidates /path/to/candidates.json
 ```
@@ -92,7 +94,7 @@ scripts/pixsembly_assets.py import-candidates \
 Apply human review decisions:
 
 ```bash
-scripts/pixsembly_assets.py review \
+<skill-dir>/scripts/pixsembly_assets.py review \
   --project-root /path/to/user-project \
   --confirm hero-illustration
 ```
@@ -100,10 +102,18 @@ scripts/pixsembly_assets.py review \
 Generate reference crops, prompts, and a dry-run generation report:
 
 ```bash
-scripts/pixsembly_assets.py crop-refs --project-root /path/to/user-project
-scripts/pixsembly_assets.py write-prompts --project-root /path/to/user-project
-scripts/pixsembly_assets.py generate --project-root /path/to/user-project --dry-run
+<skill-dir>/scripts/pixsembly_assets.py crop-refs --project-root /path/to/user-project
+<skill-dir>/scripts/pixsembly_assets.py write-prompts --project-root /path/to/user-project
+<skill-dir>/scripts/pixsembly_assets.py generate --project-root /path/to/user-project --dry-run
 ```
+
+When running from a loaded skill, `<skill-dir>` is the directory containing this `SKILL.md`. The bundled helper scripts are:
+
+- `scripts/pixsembly_assets.py`
+- `scripts/ask_draw.sh`
+- `scripts/generate_image.py`
+- `scripts/image_providers.py`
+- `scripts/prepare_image_asset.py`
 
 ## Background Color Guidance
 

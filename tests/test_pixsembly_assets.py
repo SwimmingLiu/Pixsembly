@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -78,16 +79,37 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
 
     def test_project_skill_installs_pixsembly_cut_as_standalone_skill(self) -> None:
         skill_path = Path(".codex/skills/pixsembly-cut/SKILL.md")
+        scripts_dir = skill_path.parent / "scripts"
         text = skill_path.read_text(encoding="utf-8")
 
         self.assertFalse(Path(".codex/skills/draw-ui/SKILL.md").exists())
         self.assertIn("name: pixsembly-cut", text)
         self.assertIn("Use when a confirmed UI mockup or design screenshot needs complex visual elements separated", text)
         self.assertIn("scripts/pixsembly_assets.py", text)
+        self.assertIn("This skill is self-contained.", text)
+        self.assertIn("<skill-dir>/scripts/pixsembly_assets.py", text)
         self.assertIn(".pixsembly/assets/assets-plan.json", text)
         self.assertIn("No `.pixsembly/source/` directory should be created.", text)
         self.assertIn("Generated asset images must contain only the split element body", text)
         self.assertIn("avoid `#ffffff`", text)
+        for script_name in (
+            "pixsembly_assets.py",
+            "ask_draw.sh",
+            "generate_image.py",
+            "image_providers.py",
+            "prepare_image_asset.py",
+        ):
+            self.assertTrue((scripts_dir / script_name).is_file(), script_name)
+        self.assertTrue(os.access(scripts_dir / "pixsembly_assets.py", os.X_OK))
+        self.assertTrue(os.access(scripts_dir / "ask_draw.sh", os.X_OK))
+        self.assertTrue(os.access(scripts_dir / "prepare_image_asset.py", os.X_OK))
+        help_result = subprocess.run(
+            [str(scripts_dir / "pixsembly_assets.py"), "--help"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        self.assertIn("Manage Pixsembly asset-stage plans", help_result.stdout)
 
     def test_default_paths_live_under_pixsembly_without_source_directory(self) -> None:
         paths = default_paths(Path("/project"))
