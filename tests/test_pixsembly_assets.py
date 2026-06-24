@@ -446,6 +446,22 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
 
             self.assertEqual(exit_code, 1)
 
+    def test_review_command_rejects_absolute_export_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.create_plan_with_one_candidate(root)
+
+            with contextlib.redirect_stderr(io.StringIO()):
+                exit_code = cli_main([
+                    "review",
+                    "--project-root",
+                    str(root),
+                    "--export",
+                    "home-logo=/tmp/logo.png",
+                ])
+
+            self.assertEqual(exit_code, 1)
+
     def test_review_command_rejects_conflicting_actions_without_mutation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -472,31 +488,35 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
             self.assertEqual(asset["history"], original_asset["history"])
             self.assertEqual(plan["review_round"], original_plan["review_round"])
 
-    def test_review_command_rejects_confirm_on_later_pipeline_state_without_mutation(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            self.create_plan_with_one_candidate(root)
-            plan_path = root / ".pixsembly" / "assets" / "assets-plan.json"
-            plan = json.loads(plan_path.read_text(encoding="utf-8"))
-            plan["screens"][0]["assets"][0]["status"] = "prompt_ready"
-            plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            original_history = list(plan["screens"][0]["assets"][0]["history"])
+    def test_review_command_rejects_confirm_and_reject_on_non_review_statuses_without_mutation(self) -> None:
+        guarded_statuses = ("prompt_ready", "generating", "generated_raw", "post_processed", "generated", "failed")
+        for action in ("confirm", "reject"):
+            for status in guarded_statuses:
+                with self.subTest(action=action, status=status):
+                    with tempfile.TemporaryDirectory() as tmp:
+                        root = Path(tmp)
+                        self.create_plan_with_one_candidate(root)
+                        plan_path = root / ".pixsembly" / "assets" / "assets-plan.json"
+                        plan = json.loads(plan_path.read_text(encoding="utf-8"))
+                        plan["screens"][0]["assets"][0]["status"] = status
+                        plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                        original_history = list(plan["screens"][0]["assets"][0]["history"])
 
-            with contextlib.redirect_stderr(io.StringIO()):
-                exit_code = cli_main([
-                    "review",
-                    "--project-root",
-                    str(root),
-                    "--confirm",
-                    "home-logo",
-                ])
+                        with contextlib.redirect_stderr(io.StringIO()):
+                            exit_code = cli_main([
+                                "review",
+                                "--project-root",
+                                str(root),
+                                f"--{action}",
+                                "home-logo",
+                            ])
 
-            self.assertEqual(exit_code, 1)
-            updated_plan = json.loads(plan_path.read_text(encoding="utf-8"))
-            asset = updated_plan["screens"][0]["assets"][0]
-            self.assertEqual(asset["status"], "prompt_ready")
-            self.assertEqual(asset["history"], original_history)
-            self.assertEqual(updated_plan["review_round"], plan["review_round"])
+                        self.assertEqual(exit_code, 1)
+                        updated_plan = json.loads(plan_path.read_text(encoding="utf-8"))
+                        asset = updated_plan["screens"][0]["assets"][0]
+                        self.assertEqual(asset["status"], status)
+                        self.assertEqual(asset["history"], original_history)
+                        self.assertEqual(updated_plan["review_round"], plan["review_round"])
 
     def test_review_command_rejects_pixsembly_export_path(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
