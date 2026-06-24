@@ -114,10 +114,13 @@ def validate_source_bbox(bbox: dict[str, Any], *, canvas_width: int, canvas_heig
     missing = [key for key in required if key not in bbox]
     if missing:
         raise PixsemblyError(f"source_bbox missing fields: {', '.join(missing)}")
-    x = int(bbox["x"])
-    y = int(bbox["y"])
-    width = int(bbox["width"])
-    height = int(bbox["height"])
+    try:
+        x = int(bbox["x"])
+        y = int(bbox["y"])
+        width = int(bbox["width"])
+        height = int(bbox["height"])
+    except (TypeError, ValueError) as exc:
+        raise PixsemblyError("source_bbox fields must be integers") from exc
     if width < 2 or height < 2:
         raise PixsemblyError("source_bbox is too small")
     if x < 0 or y < 0 or x + width > canvas_width or y + height > canvas_height:
