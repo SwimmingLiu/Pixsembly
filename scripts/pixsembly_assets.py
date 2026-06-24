@@ -551,6 +551,118 @@ def render_review_markdown(plan: dict[str, Any]) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+def render_prompt(asset: dict[str, Any]) -> str:
+    strategy = asset["background_strategy"]
+    label = single_line_text(asset.get("label", ""))
+    category = single_line_text(asset["category"])
+    rationale = single_line_text(asset["rationale"])
+    subject = single_line_text(asset.get("subject", label))
+    reason = single_line_text(strategy.get("reason", ""))
+    lines = [
+        f"# {asset['id']}",
+        "",
+        f"Subject: {subject}",
+        f"Label: {label}",
+        f"Category: {category}",
+        f"Reason: {rationale}",
+    ]
+    if reason:
+        lines.append(f"Background reason: {reason}")
+    lines.extend([
+        "",
+        "Generate a standalone production image asset that matches the referenced UI asset.",
+        "No surrounding dashboard UI.",
+        "No crop marks, annotations, shadows from the original screen, or extra text unless the subject explicitly requires it.",
+    ])
+    if strategy["needs_transparency"]:
+        key_color = str(strategy["color"]).lower()
+        lines.extend([
+            f"Render the asset on a perfectly flat solid {key_color} background.",
+            f"Use {key_color} only as the removable key-color background, not inside the asset itself.",
+            "Keep edges clean so the background can be removed for transparency after generation.",
+        ])
+    else:
+        lines.extend([
+            "render an opaque rectangular image with the full asset content inside the rectangle.",
+            "Do not create transparency.",
+            "Preserve the intended rectangular background and edge-to-edge composition.",
+        ])
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def render_summary(plan: dict[str, Any]) -> str:
+    lines = [
+        "# Pixsembly Assets Summary",
+        "",
+        f"Project: {single_line_text(plan.get('project_name', ''))}",
+        f"Status: {single_line_text(plan.get('status', ''))}",
+        f"Review round: {plan.get('review_round', '')}",
+        "",
+        "## Inputs",
+        "",
+    ]
+    for screen in plan.get("screens", []):
+        lines.extend([
+            f"- Screen {screen['id']}: {single_line_text(screen['source_image'])}",
+            f"  Canvas: {screen['width']} x {screen['height']}",
+            f"  Checksum: {single_line_text(screen['checksum'])}",
+        ])
+    lines.extend(["", "## Pipeline Assets", ""])
+    pipeline_statuses = {"confirmed", "prompt_ready", "generating", "generated_raw", "post_processed", "generated"}
+    pipeline_count = 0
+    for screen in plan.get("screens", []):
+        for asset in screen.get("assets", []):
+            if asset["status"] not in pipeline_statuses:
+                continue
+            pipeline_count += 1
+            strategy = asset["background_strategy"]
+            storage = asset["storage"]
+            lines.extend([
+                f"### {asset['id']}",
+                "",
+                f"Screen: {screen['id']}",
+                f"Status: {asset['status']}",
+                f"Label: {single_line_text(asset.get('label', ''))}",
+                f"Category: {single_line_text(asset['category'])}",
+                f"Subject: {single_line_text(asset.get('subject', ''))}",
+                f"Asset rationale: {single_line_text(asset['rationale'])}",
+                f"Background mode: {single_line_text(strategy.get('mode', ''))}",
+                f"Needs transparency: {strategy['needs_transparency']}",
+            ])
+            if strategy.get("color"):
+                lines.append(f"Key color: {str(strategy['color']).lower()}")
+            if strategy.get("reason"):
+                lines.append(f"Reason: {single_line_text(strategy['reason'])}")
+            lines.extend([
+                f"Prompt file: {single_line_text(asset.get('prompt_file', ''))}",
+                f"Reference crop: {single_line_text(asset.get('reference_crop', ''))}",
+                f"Final path: {single_line_text(storage.get('final_path', ''))}",
+                f"Raw path: {single_line_text(storage.get('raw_path', ''))}",
+            ])
+            bbox = asset.get("source_bbox")
+            if bbox:
+                lines.append(f"Reconstruction notes: source bbox x={bbox['x']}, y={bbox['y']}, w={bbox['width']}, h={bbox['height']}; purpose={single_line_text(bbox.get('purpose', ''))}")
+            else:
+                lines.append("Reconstruction notes: no source bbox recorded.")
+            lines.append("")
+    if pipeline_count == 0:
+        lines.extend(["No confirmed or generated assets.", ""])
+    lines.extend(["## Rejected Candidates", ""])
+    rejected_count = 0
+    for screen in plan.get("screens", []):
+        for asset in screen.get("assets", []):
+            if asset["status"] != "rejected":
+                continue
+            rejected_count += 1
+            lines.extend([
+                f"- {asset['id']} ({screen['id']}): {single_line_text(asset.get('label', ''))}",
+                f"  Reason: {single_line_text(asset['rationale'])}",
+            ])
+    if rejected_count == 0:
+        lines.append("No rejected candidates.")
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def command_init(args: argparse.Namespace) -> int:
     paths = default_paths(Path(args.project_root))
     screens = []
@@ -669,6 +781,31 @@ def command_crop_refs(args: argparse.Namespace) -> int:
     return 0
 
 
+def command_write_prompts(args: argparse.Namespace) -> int:
+    paths = default_paths(Path(args.project_root))
+    plan = read_json(paths.assets_plan)
+    validate_plan(plan)
+    ensure_workspace(paths)
+    round_number = int(plan.get("review_round", 1))
+    count = 0
+    for screen in plan["screens"]:
+        for asset in screen["assets"]:
+            if asset["status"] != "confirmed":
+                continue
+            prompt_path = abs_pixsembly_path(paths, asset["prompt_file"])
+            prompt_path.parent.mkdir(parents=True, exist_ok=True)
+            prompt_path.write_text(render_prompt(asset), encoding="utf-8")
+            asset["status"] = "prompt_ready"
+            record_history(asset, round_number=round_number, action="prompt_ready", note="Prompt file generated.")
+            count += 1
+    validate_plan(plan)
+    write_json(paths.assets_plan, plan)
+    paths.summary.write_text(render_summary(plan), encoding="utf-8")
+    print(f"wrote {count} asset prompts")
+    print(f"wrote {paths.summary}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Manage Pixsembly asset-stage plans.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -686,6 +823,8 @@ def build_parser() -> argparse.ArgumentParser:
     review.add_argument("--export", action="append", default=[], help="asset-id=project/relative/path.png")
     crop_refs = sub.add_parser("crop-refs", help="Crop confirmed asset reference images from source mockups.")
     crop_refs.add_argument("--project-root", default=".")
+    write_prompts = sub.add_parser("write-prompts", help="Write prompts for confirmed assets and generate an assets summary.")
+    write_prompts.add_argument("--project-root", default=".")
     return parser
 
 
@@ -701,6 +840,8 @@ def cli_main(argv: list[str] | None = None) -> int:
             return command_review(args)
         if args.command == "crop-refs":
             return command_crop_refs(args)
+        if args.command == "write-prompts":
+            return command_write_prompts(args)
         raise PixsemblyError(f"unknown command: {args.command}")
     except PixsemblyError as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)

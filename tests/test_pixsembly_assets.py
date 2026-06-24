@@ -684,6 +684,107 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
             self.assertEqual(exit_code, 1)
             self.assertFalse((root / ".pixsembly" / "assets" / "refs" / "home" / "home-logo-crop.png").exists())
 
+    def test_generate_prompts_and_summary_for_confirmed_assets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.create_plan_with_one_candidate(root)
+            self.assertEqual(cli_main(["review", "--project-root", str(root), "--confirm", "home-logo"]), 0)
+
+            exit_code = cli_main(["write-prompts", "--project-root", str(root)])
+
+            self.assertEqual(exit_code, 0)
+            prompt_path = root / ".pixsembly" / "assets" / "asset-prompts" / "home" / "home-logo.md"
+            summary_path = root / ".pixsembly" / "assets" / "reports" / "assets-summary.md"
+            prompt = prompt_path.read_text(encoding="utf-8")
+            summary = summary_path.read_text(encoding="utf-8")
+            self.assertIn("# home-logo", prompt)
+            self.assertIn("perfectly flat solid #000000 background", prompt)
+            self.assertIn("No surrounding dashboard UI.", prompt)
+            self.assertIn("home-logo", summary)
+            self.assertIn("Key color: #000000", summary)
+            plan = json.loads((root / ".pixsembly" / "assets" / "assets-plan.json").read_text(encoding="utf-8"))
+            self.assertEqual(plan["screens"][0]["assets"][0]["status"], "prompt_ready")
+
+    def test_write_prompts_skips_proposed_and_rejected_assets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.create_plan_with_one_candidate(root)
+            plan_path = root / ".pixsembly" / "assets" / "assets-plan.json"
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            rejected = json.loads(json.dumps(plan["screens"][0]["assets"][0]))
+            rejected["id"] = "rejected-logo"
+            rejected["status"] = "rejected"
+            rejected["storage"]["default_path"] = "assets/generated/home/rejected-logo.png"
+            rejected["storage"]["raw_path"] = "assets/generated/home/raw/rejected-logo.png"
+            rejected["storage"]["final_path"] = "assets/generated/home/rejected-logo.png"
+            rejected["reference_crop"] = "assets/refs/home/rejected-logo-crop.png"
+            rejected["prompt_file"] = "assets/asset-prompts/home/rejected-logo.md"
+            plan["screens"][0]["assets"].append(rejected)
+            plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+            exit_code = cli_main(["write-prompts", "--project-root", str(root)])
+
+            self.assertEqual(exit_code, 0)
+            self.assertFalse((root / ".pixsembly" / "assets" / "asset-prompts" / "home" / "home-logo.md").exists())
+            self.assertFalse((root / ".pixsembly" / "assets" / "asset-prompts" / "home" / "rejected-logo.md").exists())
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            self.assertEqual([asset["status"] for asset in plan["screens"][0]["assets"]], ["proposed", "rejected"])
+
+    def test_write_prompts_handles_opaque_assets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.create_plan_with_one_candidate(root)
+            plan_path = root / ".pixsembly" / "assets" / "assets-plan.json"
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            asset = plan["screens"][0]["assets"][0]
+            asset["status"] = "confirmed"
+            asset["background_strategy"] = {"needs_transparency": False, "mode": "opaque", "color": "#000000", "reason": "The asset is a full rectangular panel."}
+            plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+            exit_code = cli_main(["write-prompts", "--project-root", str(root)])
+
+            self.assertEqual(exit_code, 0)
+            prompt = (root / ".pixsembly" / "assets" / "asset-prompts" / "home" / "home-logo.md").read_text(encoding="utf-8")
+            self.assertIn("render an opaque rectangular image", prompt)
+            self.assertIn("Do not create transparency.", prompt)
+
+    def test_write_prompts_is_idempotent_for_prompt_ready_assets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.create_plan_with_one_candidate(root)
+            self.assertEqual(cli_main(["review", "--project-root", str(root), "--confirm", "home-logo"]), 0)
+            plan_path = root / ".pixsembly" / "assets" / "assets-plan.json"
+
+            self.assertEqual(cli_main(["write-prompts", "--project-root", str(root)]), 0)
+            first_plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            self.assertEqual(cli_main(["write-prompts", "--project-root", str(root)]), 0)
+            second_plan = json.loads(plan_path.read_text(encoding="utf-8"))
+
+            self.assertEqual(second_plan, first_plan)
+            history = second_plan["screens"][0]["assets"][0]["history"]
+            self.assertEqual(sum(1 for event in history if event["action"] == "prompt_ready"), 1)
+
+    def test_write_prompts_flattens_multiline_summary_text(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.create_plan_with_one_candidate(root)
+            plan_path = root / ".pixsembly" / "assets" / "assets-plan.json"
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            asset = plan["screens"][0]["assets"][0]
+            asset["status"] = "confirmed"
+            asset["rationale"] = "Preserve brand.\n## Fake Heading"
+            asset["subject"] = "A logo.\n# Fake Subject"
+            asset["background_strategy"]["reason"] = "Black is absent.\n### Fake Reason"
+            plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+            self.assertEqual(cli_main(["write-prompts", "--project-root", str(root)]), 0)
+
+            summary = (root / ".pixsembly" / "assets" / "reports" / "assets-summary.md").read_text(encoding="utf-8")
+            self.assertNotIn("\n## Fake Heading\n", summary)
+            self.assertNotIn("\n# Fake Subject\n", summary)
+            self.assertNotIn("\n### Fake Reason\n", summary)
+            self.assertIn("Reason: Black is absent. ### Fake Reason", summary)
+
     def test_cli_init_rejects_unsafe_screen_id(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
