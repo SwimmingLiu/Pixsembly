@@ -13,6 +13,7 @@ from typing import Any
 from PIL import Image
 
 DEFAULT_KEY_COLORS = ["#00ff00", "#ff00ff", "#000000", "#0000ff", "#ffff00"]
+REVIEW_MUTABLE_STATUSES = {"proposed", "needs_review", "confirmed", "rejected"}
 VALID_STATUSES = {
     "proposed",
     "needs_review",
@@ -404,7 +405,15 @@ def validate_export_path(path: str) -> str:
         raise PixsemblyError("export path must be project-relative")
     if ".." in candidate.parts:
         raise PixsemblyError("export path cannot contain '..' segments")
+    if candidate.parts and candidate.parts[0].startswith("."):
+        raise PixsemblyError("export path cannot target hidden or internal project directories")
     return path
+
+
+def validate_review_status(asset: dict[str, Any]) -> None:
+    status = asset.get("status")
+    if status not in REVIEW_MUTABLE_STATUSES:
+        raise PixsemblyError(f"asset {asset.get('id', '<unknown>')} cannot be confirmed or rejected from status {status}")
 
 
 def record_history(asset: dict[str, Any], *, round_number: int, action: str, note: str) -> None:
@@ -535,10 +544,15 @@ def command_review(args: argparse.Namespace) -> int:
     validate_plan(plan)
 
     exports = [parse_assignment(raw) for raw in args.export]
+    confirm_ids = set(args.confirm)
+    reject_ids = set(args.reject)
+    conflicting_ids = sorted(confirm_ids & reject_ids)
+    if conflicting_ids:
+        raise PixsemblyError(f"conflicting confirm and reject actions for asset id: {conflicting_ids[0]}")
     for asset_id in args.confirm:
-        find_asset(plan, asset_id)
+        validate_review_status(find_asset(plan, asset_id))
     for asset_id in args.reject:
-        find_asset(plan, asset_id)
+        validate_review_status(find_asset(plan, asset_id))
     for asset_id, export_path in exports:
         find_asset(plan, asset_id)
         validate_export_path(export_path)
