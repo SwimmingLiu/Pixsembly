@@ -5,6 +5,7 @@ import io
 import json
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 from PIL import Image
@@ -798,6 +799,185 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
             self.assertNotIn("\n# Fake Subject\n", summary)
             self.assertNotIn("\n### Fake Reason\n", summary)
             self.assertIn(r"Reason: Black is absent. \#\#\# Fake Reason", summary)
+
+    def test_generate_dry_run_records_draw_and_postprocess_commands(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.create_plan_with_one_candidate(root)
+            self.assertEqual(cli_main(["review", "--project-root", str(root), "--confirm", "home-logo"]), 0)
+            self.assertEqual(cli_main(["crop-refs", "--project-root", str(root)]), 0)
+            self.assertEqual(cli_main(["write-prompts", "--project-root", str(root)]), 0)
+
+            exit_code = cli_main(["generate", "--project-root", str(root), "--dry-run"])
+
+            self.assertEqual(exit_code, 0)
+            plan = json.loads((root / ".pixsembly" / "assets" / "assets-plan.json").read_text(encoding="utf-8"))
+            generation = plan["screens"][0]["assets"][0]["generation"]
+            self.assertIn("scripts/ask_draw.sh", generation["draw_command"][0])
+            self.assertIn("--ref", generation["draw_command"])
+            self.assertIn("scripts/prepare_image_asset.py", generation["postprocess_command"][0])
+            self.assertTrue(generation["dry_run"])
+
+    def test_generate_opaque_dry_run_uses_default_output_without_postprocess(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.create_plan_with_one_candidate(root)
+            plan_path = root / ".pixsembly" / "assets" / "assets-plan.json"
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            asset = plan["screens"][0]["assets"][0]
+            asset["status"] = "confirmed"
+            asset["background_strategy"] = {
+                "needs_transparency": False,
+                "mode": "opaque",
+                "color": "#000000",
+                "reason": "The asset is a complete opaque rectangle.",
+            }
+            plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            self.assertEqual(cli_main(["write-prompts", "--project-root", str(root)]), 0)
+
+            exit_code = cli_main(["generate", "--project-root", str(root), "--dry-run"])
+
+            self.assertEqual(exit_code, 0)
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            generation = plan["screens"][0]["assets"][0]["generation"]
+            draw_command = generation["draw_command"]
+            output_path = Path(draw_command[draw_command.index("-o") + 1])
+            self.assertEqual(output_path, (root / ".pixsembly" / "assets" / "generated" / "home" / "home-logo.png").resolve())
+            self.assertNotIn("postprocess_command", generation)
+
+    def test_generate_dry_run_keeps_prompt_ready_and_does_not_require_outputs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.create_plan_with_one_candidate(root)
+            self.assertEqual(cli_main(["review", "--project-root", str(root), "--confirm", "home-logo"]), 0)
+            self.assertEqual(cli_main(["write-prompts", "--project-root", str(root)]), 0)
+
+            exit_code = cli_main(["generate", "--project-root", str(root), "--dry-run"])
+
+            self.assertEqual(exit_code, 0)
+            plan = json.loads((root / ".pixsembly" / "assets" / "assets-plan.json").read_text(encoding="utf-8"))
+            asset = plan["screens"][0]["assets"][0]
+            self.assertEqual(asset["status"], "prompt_ready")
+            self.assertFalse((root / ".pixsembly" / "assets" / "generated" / "home" / "raw" / "home-logo.png").exists())
+            self.assertFalse((root / ".pixsembly" / "assets" / "generated" / "home" / "home-logo.png").exists())
+
+    def test_generate_real_opaque_asset_exports_when_final_asset_exists(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.create_plan_with_one_candidate(root)
+            plan_path = root / ".pixsembly" / "assets" / "assets-plan.json"
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            asset = plan["screens"][0]["assets"][0]
+            asset["status"] = "confirmed"
+            asset["background_strategy"] = {
+                "needs_transparency": False,
+                "mode": "opaque",
+                "color": "#000000",
+                "reason": "The asset is a complete opaque rectangle.",
+            }
+            asset["storage"]["user_requested_path"] = "src/assets/logo.png"
+            asset["storage"]["final_path"] = "src/assets/logo.png"
+            plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            self.assertEqual(cli_main(["write-prompts", "--project-root", str(root)]), 0)
+
+            def fake_run(command: list[str], *, check: bool) -> None:
+                self.assertTrue(check)
+                output_path = Path(command[command.index("-o") + 1])
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+                Image.new("RGB", (16, 16), "#abcdef").save(output_path)
+
+            with mock.patch("scripts.pixsembly_assets.subprocess.run", side_effect=fake_run) as run_mock:
+                exit_code = cli_main(["generate", "--project-root", str(root)])
+
+            self.assertEqual(exit_code, 0)
+            self.assertEqual(run_mock.call_count, 1)
+            updated = json.loads(plan_path.read_text(encoding="utf-8"))
+            updated_asset = updated["screens"][0]["assets"][0]
+            self.assertEqual(updated_asset["status"], "generated")
+            self.assertTrue(updated_asset["storage"]["copied_from_pixsembly"])
+            self.assertTrue((root / "src" / "assets" / "logo.png").exists())
+
+    def test_generate_real_export_requires_existing_internal_final_asset(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.create_plan_with_one_candidate(root)
+            plan_path = root / ".pixsembly" / "assets" / "assets-plan.json"
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            asset = plan["screens"][0]["assets"][0]
+            asset["status"] = "confirmed"
+            asset["background_strategy"] = {
+                "needs_transparency": False,
+                "mode": "opaque",
+                "color": "#000000",
+                "reason": "The asset is a complete opaque rectangle.",
+            }
+            asset["storage"]["user_requested_path"] = "src/assets/logo.png"
+            asset["storage"]["final_path"] = "src/assets/logo.png"
+            plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            self.assertEqual(cli_main(["write-prompts", "--project-root", str(root)]), 0)
+
+            with mock.patch("scripts.pixsembly_assets.subprocess.run", return_value=None):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    exit_code = cli_main(["generate", "--project-root", str(root)])
+
+            self.assertEqual(exit_code, 1)
+            self.assertFalse((root / "src" / "assets" / "logo.png").exists())
+            updated = json.loads(plan_path.read_text(encoding="utf-8"))
+            self.assertFalse(updated["screens"][0]["assets"][0]["storage"]["copied_from_pixsembly"])
+
+    def test_generate_rejects_existing_export_target_without_overwrite(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.create_plan_with_one_candidate(root)
+            plan_path = root / ".pixsembly" / "assets" / "assets-plan.json"
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            asset = plan["screens"][0]["assets"][0]
+            asset["status"] = "confirmed"
+            asset["background_strategy"] = {
+                "needs_transparency": False,
+                "mode": "opaque",
+                "color": "#000000",
+                "reason": "The asset is a complete opaque rectangle.",
+            }
+            asset["storage"]["user_requested_path"] = "src/assets/logo.png"
+            asset["storage"]["final_path"] = "src/assets/logo.png"
+            plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            self.assertEqual(cli_main(["write-prompts", "--project-root", str(root)]), 0)
+            existing_target = root / "src" / "assets" / "logo.png"
+            existing_target.parent.mkdir(parents=True)
+            existing_target.write_text("existing", encoding="utf-8")
+
+            def fake_run(command: list[str], *, check: bool) -> None:
+                output_path = Path(command[command.index("-o") + 1])
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+                Image.new("RGB", (16, 16), "#abcdef").save(output_path)
+
+            with mock.patch("scripts.pixsembly_assets.subprocess.run", side_effect=fake_run):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    exit_code = cli_main(["generate", "--project-root", str(root)])
+
+            self.assertEqual(exit_code, 1)
+            self.assertEqual(existing_target.read_text(encoding="utf-8"), "existing")
+
+    def test_generate_rejects_corrupt_export_path_before_running_command(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.create_plan_with_one_candidate(root)
+            plan_path = root / ".pixsembly" / "assets" / "assets-plan.json"
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            asset = plan["screens"][0]["assets"][0]
+            asset["status"] = "prompt_ready"
+            asset["storage"]["user_requested_path"] = "../outside.png"
+            asset["storage"]["final_path"] = "../outside.png"
+            plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+            with mock.patch("scripts.pixsembly_assets.subprocess.run") as run_mock:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    exit_code = cli_main(["generate", "--project-root", str(root)])
+
+            self.assertEqual(exit_code, 1)
+            run_mock.assert_not_called()
+            self.assertFalse((root.parent / "outside.png").exists())
 
     def test_review_and_summary_escape_markdown_sequences_in_free_text(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
