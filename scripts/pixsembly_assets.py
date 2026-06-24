@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +25,7 @@ VALID_STATUSES = {
     "generated",
     "failed",
 }
+SAFE_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 
 
 class PixsemblyError(RuntimeError):
@@ -139,6 +141,24 @@ def build_empty_plan(*, project_name: str, screens: list[dict[str, Any]]) -> dic
     }
 
 
+def validate_safe_slug(value: Any, *, field_name: str) -> str:
+    if not isinstance(value, str) or not SAFE_SLUG_RE.fullmatch(value):
+        raise PixsemblyError(f"{field_name} must start with an ASCII letter or digit and contain only ASCII letters, digits, underscores, or hyphens")
+    return value
+
+
+def validate_str(value: Any, *, field_name: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise PixsemblyError(f"{field_name} must be a non-empty string")
+    return value
+
+
+def validate_int(value: Any, *, field_name: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise PixsemblyError(f"{field_name} must be an integer")
+    return value
+
+
 def screen_by_id(plan: dict[str, Any], screen_id: str) -> dict[str, Any]:
     for screen in plan.get("screens", []):
         if screen.get("id") == screen_id:
@@ -147,9 +167,14 @@ def screen_by_id(plan: dict[str, Any], screen_id: str) -> dict[str, Any]:
 
 
 def validate_background_strategy(strategy: dict[str, Any]) -> None:
+    if not isinstance(strategy, dict):
+        raise PixsemblyError("background_strategy must be a dict")
     if "needs_transparency" not in strategy:
         raise PixsemblyError("background_strategy.needs_transparency is required")
-    if strategy.get("needs_transparency") is True:
+    needs_transparency = strategy["needs_transparency"]
+    if not isinstance(needs_transparency, bool):
+        raise PixsemblyError("background_strategy.needs_transparency must be a boolean")
+    if needs_transparency is True:
         if strategy.get("mode") != "key_color":
             raise PixsemblyError("transparent assets must use key_color mode")
         color = str(strategy.get("color", "")).lower()
@@ -163,25 +188,51 @@ def validate_background_strategy(strategy: dict[str, Any]) -> None:
 
 
 def validate_asset(asset: dict[str, Any], *, screen: dict[str, Any]) -> None:
+    if not isinstance(asset, dict):
+        raise PixsemblyError("asset must be a dict")
     for field in ("id", "label", "category", "status", "rationale", "background_strategy", "storage"):
         if field not in asset:
             raise PixsemblyError(f"asset {asset.get('id', '<unknown>')} missing field: {field}")
+    validate_str(asset["id"], field_name="asset.id")
+    validate_str(asset["label"], field_name="asset.label")
+    validate_str(asset["category"], field_name="asset.category")
+    validate_str(asset["status"], field_name="asset.status")
+    validate_str(asset["rationale"], field_name="asset.rationale")
+    if not isinstance(asset["storage"], dict):
+        raise PixsemblyError("asset.storage must be a dict")
     if asset["status"] not in VALID_STATUSES:
         raise PixsemblyError(f"invalid asset status: {asset['status']}")
     if "source_bbox" in asset:
-        validate_source_bbox(asset["source_bbox"], canvas_width=int(screen["width"]), canvas_height=int(screen["height"]))
+        if not isinstance(asset["source_bbox"], dict):
+            raise PixsemblyError("asset.source_bbox must be a dict")
+        validate_source_bbox(asset["source_bbox"], canvas_width=screen["width"], canvas_height=screen["height"])
     validate_background_strategy(asset["background_strategy"])
 
 
 def validate_plan(plan: dict[str, Any]) -> None:
+    if not isinstance(plan, dict):
+        raise PixsemblyError("plan must be a dict")
     if plan.get("stage") != "assets":
         raise PixsemblyError("plan.stage must be assets")
     if not isinstance(plan.get("screens"), list) or not plan["screens"]:
         raise PixsemblyError("plan.screens must be a non-empty list")
+    screen_ids = set()
     for screen in plan["screens"]:
+        if not isinstance(screen, dict):
+            raise PixsemblyError("screen must be a dict")
         for field in ("id", "source_image", "width", "height", "checksum", "assets"):
             if field not in screen:
                 raise PixsemblyError(f"screen missing field: {field}")
+        screen_id = validate_safe_slug(screen["id"], field_name="screen id")
+        if screen_id in screen_ids:
+            raise PixsemblyError(f"duplicate screen id: {screen_id}")
+        screen_ids.add(screen_id)
+        validate_str(screen["source_image"], field_name="screen.source_image")
+        validate_int(screen["width"], field_name="screen.width")
+        validate_int(screen["height"], field_name="screen.height")
+        validate_str(screen["checksum"], field_name="screen.checksum")
+        if not isinstance(screen["assets"], list):
+            raise PixsemblyError("screen.assets must be a list")
         for asset in screen["assets"]:
             validate_asset(asset, screen=screen)
 
@@ -191,14 +242,12 @@ def parse_screen_arg(raw: str) -> tuple[str, Path]:
         raise PixsemblyError("--screen must look like screen-id=/path/to/image.png")
     screen_id, path = raw.split("=", 1)
     screen_id = screen_id.strip()
-    if not screen_id:
-        raise PixsemblyError("screen id cannot be empty")
+    validate_safe_slug(screen_id, field_name="screen id")
     return screen_id, Path(path)
 
 
 def command_init(args: argparse.Namespace) -> int:
     paths = default_paths(Path(args.project_root))
-    ensure_workspace(paths)
     screens = []
     for raw in args.screen:
         screen_id, image_path = parse_screen_arg(raw)
@@ -207,6 +256,7 @@ def command_init(args: argparse.Namespace) -> int:
         screens.append(metadata)
     plan = build_empty_plan(project_name=args.project_name, screens=screens)
     validate_plan(plan)
+    ensure_workspace(paths)
     project = {
         "project_name": args.project_name,
         "stage": "assets",

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import tempfile
 import unittest
@@ -17,6 +19,30 @@ from scripts.pixsembly_assets import (
     validate_plan,
     validate_source_bbox,
 )
+
+
+def valid_plan_with_asset() -> dict:
+    plan = build_empty_plan(project_name="demo", screens=[{
+        "id": "home",
+        "source_image": "/abs/home.png",
+        "width": 100,
+        "height": 100,
+        "checksum": "sha256:" + "a" * 64,
+    }])
+    plan["screens"][0]["assets"].append({
+        "id": "home-logo",
+        "label": "Logo",
+        "category": "logo",
+        "status": "confirmed",
+        "source_bbox": {"x": 1, "y": 1, "width": 10, "height": 10, "purpose": "reference_crop_and_reconstruction_hint"},
+        "rationale": "Brand mark should be preserved.",
+        "background_strategy": {"needs_transparency": True, "mode": "key_color", "color": "#00ff00"},
+        "storage": {"default_path": "assets/generated/home/home-logo.png", "raw_path": "assets/generated/home/raw/home-logo.png", "user_requested_path": "", "final_path": "assets/generated/home/home-logo.png", "copied_from_pixsembly": False},
+        "reference_crop": "assets/refs/home/home-logo-crop.png",
+        "prompt_file": "assets/asset-prompts/home/home-logo.md",
+        "history": [],
+    })
+    return plan
 
 
 class PixsemblyAssetsCoreTests(unittest.TestCase):
@@ -93,15 +119,16 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
             image_path = root / "Home Screen.png"
             Image.new("RGB", (64, 40), "#123456").save(image_path)
 
-            exit_code = cli_main([
-                "init",
-                "--project-root",
-                str(root),
-                "--project-name",
-                "demo",
-                "--screen",
-                f"home={image_path}",
-            ])
+            with contextlib.redirect_stdout(io.StringIO()):
+                exit_code = cli_main([
+                    "init",
+                    "--project-root",
+                    str(root),
+                    "--project-name",
+                    "demo",
+                    "--screen",
+                    f"home={image_path}",
+                ])
 
             self.assertEqual(exit_code, 0)
             project_json = json.loads((root / ".pixsembly" / "project.json").read_text(encoding="utf-8"))
@@ -111,6 +138,75 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
             self.assertEqual(project_json["screens"][0]["id"], "home")
             self.assertEqual(plan_json["screens"][0]["assets"], [])
             self.assertFalse((root / ".pixsembly" / "source").exists())
+
+    def test_cli_init_rejects_unsafe_screen_id(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image_path = root / "mockup.png"
+            Image.new("RGB", (64, 40), "#123456").save(image_path)
+
+            with contextlib.redirect_stderr(io.StringIO()):
+                exit_code = cli_main([
+                    "init",
+                    "--project-root",
+                    str(root),
+                    "--project-name",
+                    "demo",
+                    "--screen",
+                    f"../out={image_path}",
+                ])
+
+            self.assertEqual(exit_code, 1)
+            self.assertFalse((root / ".pixsembly" / "assets" / "assets-plan.json").exists())
+
+    def test_validate_plan_rejects_duplicate_screen_ids(self) -> None:
+        plan = build_empty_plan(project_name="demo", screens=[
+            {
+                "id": "home",
+                "source_image": "/abs/home.png",
+                "width": 100,
+                "height": 100,
+                "checksum": "sha256:" + "a" * 64,
+            },
+            {
+                "id": "home",
+                "source_image": "/abs/home-2.png",
+                "width": 100,
+                "height": 100,
+                "checksum": "sha256:" + "b" * 64,
+            },
+        ])
+
+        with self.assertRaisesRegex(PixsemblyError, "duplicate screen id"):
+            validate_plan(plan)
+
+    def test_validate_plan_rejects_malformed_screen_and_asset_shapes(self) -> None:
+        malformed_cases = []
+
+        plan = valid_plan_with_asset()
+        plan["screens"][0]["width"] = "100"
+        malformed_cases.append(("width", plan))
+
+        plan = valid_plan_with_asset()
+        plan["screens"][0]["height"] = True
+        malformed_cases.append(("height", plan))
+
+        plan = valid_plan_with_asset()
+        plan["screens"][0]["assets"] = {}
+        malformed_cases.append(("assets", plan))
+
+        plan = valid_plan_with_asset()
+        plan["screens"][0]["assets"] = ["not-a-dict"]
+        malformed_cases.append(("asset", plan))
+
+        plan = valid_plan_with_asset()
+        plan["screens"][0]["assets"][0]["background_strategy"] = "transparent"
+        malformed_cases.append(("background_strategy", plan))
+
+        for expected_message, plan in malformed_cases:
+            with self.subTest(expected_message=expected_message):
+                with self.assertRaisesRegex(PixsemblyError, expected_message):
+                    validate_plan(plan)
 
     def test_validate_plan_rejects_white_key_color(self) -> None:
         plan = build_empty_plan(project_name="demo", screens=[{
