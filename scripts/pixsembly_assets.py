@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -339,7 +340,7 @@ def validate_storage_path_under(value: str, *, field_name: str, expected_prefix:
         raise PixsemblyError(f"asset.storage.{field_name} must be under {'/'.join(expected_prefix)}/")
 
 
-def validate_storage(storage: dict[str, Any], *, screen_id: str) -> None:
+def validate_storage(storage: dict[str, Any], *, screen_id: str, project_root: Path | None = None) -> None:
     if not isinstance(storage, dict):
         raise PixsemblyError("asset.storage must be a dict")
     for field in ("default_path", "raw_path", "user_requested_path", "final_path"):
@@ -359,11 +360,11 @@ def validate_storage(storage: dict[str, Any], *, screen_id: str) -> None:
     final_path = storage["final_path"]
     if user_requested_path:
         try:
-            validate_export_path(user_requested_path)
+            validate_export_path(user_requested_path, project_root=project_root)
         except PixsemblyError as exc:
             raise PixsemblyError(f"asset.storage.user_requested_path is invalid: {exc}") from exc
         try:
-            validate_export_path(final_path)
+            validate_export_path(final_path, project_root=project_root)
         except PixsemblyError as exc:
             raise PixsemblyError(f"asset.storage.final_path is invalid: {exc}") from exc
     else:
@@ -381,7 +382,7 @@ def validate_internal_asset_path(value: Any, *, field_name: str, expected_prefix
     return value
 
 
-def validate_asset(asset: dict[str, Any], *, screen: dict[str, Any]) -> None:
+def validate_asset(asset: dict[str, Any], *, screen: dict[str, Any], project_root: Path | None = None) -> None:
     if not isinstance(asset, dict):
         raise PixsemblyError("asset must be a dict")
     for field in ("id", "label", "category", "status", "rationale", "background_strategy", "storage", "reference_crop", "prompt_file"):
@@ -393,7 +394,7 @@ def validate_asset(asset: dict[str, Any], *, screen: dict[str, Any]) -> None:
     validate_str(asset["category"], field_name="asset.category")
     validate_str(asset["status"], field_name="asset.status")
     validate_str(asset["rationale"], field_name="asset.rationale")
-    validate_storage(asset["storage"], screen_id=screen_id)
+    validate_storage(asset["storage"], screen_id=screen_id, project_root=project_root)
     validate_internal_asset_path(asset["reference_crop"], field_name="reference_crop", expected_prefix=("assets", "refs", screen_id))
     validate_internal_asset_path(asset["prompt_file"], field_name="prompt_file", expected_prefix=("assets", "asset-prompts", screen_id))
     if asset["status"] not in VALID_STATUSES:
@@ -405,7 +406,7 @@ def validate_asset(asset: dict[str, Any], *, screen: dict[str, Any]) -> None:
     validate_background_strategy(asset["background_strategy"])
 
 
-def validate_plan(plan: dict[str, Any]) -> None:
+def validate_plan(plan: dict[str, Any], *, project_root: Path | None = None) -> None:
     if not isinstance(plan, dict):
         raise PixsemblyError("plan must be a dict")
     if plan.get("stage") != "assets":
@@ -432,7 +433,7 @@ def validate_plan(plan: dict[str, Any]) -> None:
             raise PixsemblyError("screen.assets must be a list")
         asset_ids = set()
         for asset in screen["assets"]:
-            validate_asset(asset, screen=screen)
+            validate_asset(asset, screen=screen, project_root=project_root)
             asset_id = asset["id"]
             if asset_id in plan_asset_ids:
                 raise PixsemblyError(f"duplicate asset id: {asset_id}")
@@ -462,15 +463,28 @@ def parse_assignment(raw: str) -> tuple[str, str]:
     return asset_id, value
 
 
-def validate_export_path(path: str) -> str:
+def resolve_export_target(path: str, *, project_root: Path) -> Path:
+    candidate = Path(path)
+    return candidate.resolve() if candidate.is_absolute() else (project_root / candidate).resolve()
+
+
+def validate_export_path(path: str, *, project_root: Path | None = None) -> str:
     if not isinstance(path, str) or not path:
         raise PixsemblyError("export path must be a non-empty string")
     candidate = Path(path)
-    if candidate.is_absolute():
-        raise PixsemblyError("export path must be project-relative")
     if ".." in candidate.parts:
         raise PixsemblyError("export path cannot contain '..' segments")
-    if any(part.startswith(".") for part in candidate.parts):
+    if candidate.is_absolute():
+        if project_root is None:
+            raise PixsemblyError("absolute export path requires project root validation")
+        root = project_root.resolve()
+        target = candidate.resolve()
+        if root not in (target, *target.parents):
+            raise PixsemblyError("absolute export path must resolve under project root")
+        relative_parts = target.relative_to(root).parts
+    else:
+        relative_parts = candidate.parts
+    if any(part.startswith(".") for part in relative_parts):
         raise PixsemblyError("export path cannot target hidden or internal project directories")
     return path
 
@@ -611,33 +625,93 @@ def render_prompt(asset: dict[str, Any]) -> str:
     lines = [
         f"# {asset['id']}",
         "",
-        f"Subject: {subject}",
-        f"Label: {label}",
-        f"Category: {category}",
-        f"Reason: {rationale}",
-    ]
-    if reason:
-        lines.append(f"Background reason: {reason}")
-    lines.extend([
+        "## Goal",
         "",
         "Generate a standalone production image asset that matches the referenced UI asset.",
-        "No surrounding dashboard UI.",
-        "No crop marks, annotations, shadows from the original screen, or extra text unless the subject explicitly requires it.",
-    ])
+        "",
+        "## Reference",
+        "",
+        f"- Reference crop: {single_line_text(asset.get('reference_crop', ''))}",
+        f"- Source bbox purpose: {single_line_text(asset.get('source_bbox', {}).get('purpose', 'initial layout hint'))}",
+        "",
+        "## Subject",
+        "",
+        f"- Subject: {subject}",
+        f"- Label: {label}",
+        f"- Category: {category}",
+        f"- Rationale: {rationale}",
+        "",
+        "## Background",
+        "",
+    ]
     if strategy["needs_transparency"]:
         key_color = str(strategy["color"]).lower()
         lines.extend([
-            f"Render the asset on a perfectly flat solid {key_color} background.",
-            f"Use {key_color} only as the removable key-color background, not inside the asset itself.",
-            "Keep edges clean so the background can be removed for transparency after generation.",
+            f"- Render the asset on a perfectly flat solid {key_color} background.",
+            f"- Use one uniform {key_color} color with no shadows, gradients, texture, reflections, floor plane, or lighting variation.",
+            f"- Do not use {key_color} anywhere in the subject.",
+            "- Keep edges clean so the background can be removed for transparency after generation.",
         ])
     else:
         lines.extend([
-            "render an opaque rectangular image with the full asset content inside the rectangle.",
-            "Do not create transparency.",
-            "Preserve the intended rectangular background and edge-to-edge composition.",
+            "- Render as an opaque rectangular image with the full asset content inside the rectangle.",
+            "- Do not add transparency.",
+            "- Preserve the intended rectangular background and edge-to-edge composition.",
         ])
+    if reason:
+        lines.append(f"- Background reason: {reason}")
+    lines.extend([
+        "",
+        "## Constraints",
+        "",
+        "- No surrounding dashboard UI.",
+        "- No text labels unless the asset is explicitly a wordmark.",
+        "- No border.",
+        "- No mockup frame.",
+        "- No watermark.",
+        "- Leave generous padding around the subject.",
+        "- Preserve original proportions and visual weight.",
+        "- No crop marks, annotations, shadows from the original screen, or extra text unless the subject explicitly requires it.",
+    ])
     return "\n".join(lines).rstrip() + "\n"
+
+
+def summarize_command(command: Any) -> list[str]:
+    if not isinstance(command, list) or not command:
+        return []
+    summary: list[str] = []
+    index = 0
+    while index < len(command):
+        token = str(command[index])
+        if token == "--prompt":
+            summary.extend(["--prompt", "<prompt text>"])
+            index += 2
+            continue
+        summary.append(token)
+        index += 1
+    return summary
+
+
+def command_line(command: Any) -> str:
+    return " ".join(shlex.quote(token) for token in summarize_command(command))
+
+
+def postprocess_parameters(command: Any) -> dict[str, str]:
+    if not isinstance(command, list):
+        return {}
+    parameters: dict[str, str] = {}
+    option_names = {
+        "--key-color": "key color",
+        "--key-threshold": "key threshold",
+        "--feather": "feather",
+        "--padding": "padding",
+    }
+    for index, token in enumerate(command):
+        if token == "--despill":
+            parameters["despill"] = "true"
+        elif token in option_names and index + 1 < len(command):
+            parameters[option_names[token]] = str(command[index + 1])
+    return parameters
 
 
 def render_summary(plan: dict[str, Any]) -> str:
@@ -691,9 +765,35 @@ def render_summary(plan: dict[str, Any]) -> str:
             ])
             bbox = asset.get("source_bbox")
             if bbox:
-                lines.append(f"Reconstruction notes: source bbox x={bbox['x']}, y={bbox['y']}, w={bbox['width']}, h={bbox['height']}; purpose={markdown_escape_text(bbox.get('purpose', ''))}")
+                lines.extend([
+                    f"Reconstruction notes: source bbox x={bbox['x']}, y={bbox['y']}, w={bbox['width']}, h={bbox['height']}; purpose={markdown_escape_text(bbox.get('purpose', ''))}",
+                    "Reconstruction advice: Use HTML/CSS for cards, text, buttons, navigation, and common icons.",
+                    "Reconstruction advice: Use generated assets as standalone image assets.",
+                    "Reconstruction advice: Use source_bbox only as an initial layout hint.",
+                ])
             else:
-                lines.append("Reconstruction notes: no source bbox recorded.")
+                lines.extend([
+                    "Reconstruction notes: no source bbox recorded.",
+                    "Reconstruction advice: Use HTML/CSS for cards, text, buttons, navigation, and common icons.",
+                    "Reconstruction advice: Use generated assets as standalone image assets.",
+                    "Reconstruction advice: Use source_bbox only as an initial layout hint.",
+                ])
+            generation = asset.get("generation")
+            if isinstance(generation, dict):
+                draw_command = command_line(generation.get("draw_command"))
+                postprocess_command = command_line(generation.get("postprocess_command"))
+                if draw_command or postprocess_command:
+                    lines.extend(["", "Generation Commands:"])
+                    if draw_command:
+                        lines.extend(["", "Draw command:", "```bash", draw_command, "```"])
+                    if postprocess_command:
+                        lines.extend(["", "Postprocess command:", "```bash", postprocess_command, "```"])
+                    parameters = postprocess_parameters(generation.get("postprocess_command"))
+                    if parameters:
+                        lines.append("Postprocess parameters:")
+                        for name in ("key color", "key threshold", "feather", "despill", "padding"):
+                            if name in parameters:
+                                lines.append(f"- {name}: {markdown_escape_text(parameters[name])}")
             lines.append("")
     if pipeline_count == 0:
         lines.extend(["No confirmed or generated assets.", ""])
@@ -722,7 +822,7 @@ def command_init(args: argparse.Namespace) -> int:
         metadata["id"] = screen_id
         screens.append(metadata)
     plan = build_empty_plan(project_name=args.project_name, screens=screens)
-    validate_plan(plan)
+    validate_plan(plan, project_root=paths.project_root)
     ensure_workspace(paths)
     project = {
         "project_name": args.project_name,
@@ -739,7 +839,7 @@ def command_init(args: argparse.Namespace) -> int:
 def command_import_candidates(args: argparse.Namespace) -> int:
     paths = default_paths(Path(args.project_root))
     plan = read_json(paths.assets_plan)
-    validate_plan(plan)
+    validate_plan(plan, project_root=paths.project_root)
     candidates = read_json(Path(args.candidates))
     if not isinstance(candidates, dict):
         raise PixsemblyError("candidates file must contain a JSON object")
@@ -761,7 +861,7 @@ def command_import_candidates(args: argparse.Namespace) -> int:
         imported_ids.add(asset_id)
         normalized_assets.append(asset)
     screen["assets"].extend(normalized_assets)
-    validate_plan(plan)
+    validate_plan(plan, project_root=paths.project_root)
     ensure_workspace(paths)
     write_json(paths.assets_plan, plan)
     paths.assets_review.write_text(render_review_markdown(plan), encoding="utf-8")
@@ -773,7 +873,7 @@ def command_import_candidates(args: argparse.Namespace) -> int:
 def command_review(args: argparse.Namespace) -> int:
     paths = default_paths(Path(args.project_root))
     plan = read_json(paths.assets_plan)
-    validate_plan(plan)
+    validate_plan(plan, project_root=paths.project_root)
 
     exports = [parse_assignment(raw) for raw in args.export]
     confirm_ids = set(args.confirm)
@@ -789,7 +889,7 @@ def command_review(args: argparse.Namespace) -> int:
         validate_review_status(find_asset(plan, asset_id))
     for asset_id, export_path in exports:
         validate_export_status(find_asset(plan, asset_id))
-        validate_export_path(export_path)
+        validate_export_path(export_path, project_root=paths.project_root)
 
     round_number = int(plan.get("review_round", 1)) + 1
     plan["review_round"] = round_number
@@ -810,7 +910,7 @@ def command_review(args: argparse.Namespace) -> int:
         storage["copied_from_pixsembly"] = False
         record_history(asset, round_number=round_number, action="export_path_set", note=f"User requested export path: {export_path}")
 
-    validate_plan(plan)
+    validate_plan(plan, project_root=paths.project_root)
     ensure_workspace(paths)
     write_json(paths.assets_plan, plan)
     paths.assets_review.write_text(render_review_markdown(plan), encoding="utf-8")
@@ -822,7 +922,7 @@ def command_review(args: argparse.Namespace) -> int:
 def command_crop_refs(args: argparse.Namespace) -> int:
     paths = default_paths(Path(args.project_root))
     plan = read_json(paths.assets_plan)
-    validate_plan(plan)
+    validate_plan(plan, project_root=paths.project_root)
     count = 0
     for screen in plan["screens"]:
         for asset in screen["assets"]:
@@ -836,7 +936,7 @@ def command_crop_refs(args: argparse.Namespace) -> int:
 def command_write_prompts(args: argparse.Namespace) -> int:
     paths = default_paths(Path(args.project_root))
     plan = read_json(paths.assets_plan)
-    validate_plan(plan)
+    validate_plan(plan, project_root=paths.project_root)
     ensure_workspace(paths)
     round_number = int(plan.get("review_round", 1))
     count = 0
@@ -850,7 +950,7 @@ def command_write_prompts(args: argparse.Namespace) -> int:
             asset["status"] = "prompt_ready"
             record_history(asset, round_number=round_number, action="prompt_ready", note="Prompt file generated.")
             count += 1
-    validate_plan(plan)
+    validate_plan(plan, project_root=paths.project_root)
     write_json(paths.assets_plan, plan)
     paths.summary.write_text(render_summary(plan), encoding="utf-8")
     print(f"wrote {count} asset prompts")
@@ -927,12 +1027,9 @@ def export_if_requested(paths: WorkspacePaths, asset: dict[str, Any], *, dry_run
     requested = storage.get("user_requested_path", "")
     if not requested:
         return
-    validate_export_path(requested)
+    validate_export_path(requested, project_root=paths.project_root)
     source = abs_pixsembly_path(paths, storage["default_path"])
-    target = (paths.project_root / requested).resolve()
-    project_root = paths.project_root.resolve()
-    if project_root not in (target, *target.parents):
-        raise PixsemblyError(f"export target escapes project root: {requested}")
+    target = resolve_export_target(requested, project_root=paths.project_root)
     if dry_run:
         storage["final_path"] = requested
         return
@@ -947,7 +1044,7 @@ def export_if_requested(paths: WorkspacePaths, asset: dict[str, Any], *, dry_run
 
 
 def persist_generation_state(paths: WorkspacePaths, plan: dict[str, Any]) -> None:
-    validate_plan(plan)
+    validate_plan(plan, project_root=paths.project_root)
     write_json(paths.assets_plan, plan)
     paths.summary.parent.mkdir(parents=True, exist_ok=True)
     paths.summary.write_text(render_summary(plan), encoding="utf-8")
@@ -956,7 +1053,7 @@ def persist_generation_state(paths: WorkspacePaths, plan: dict[str, Any]) -> Non
 def command_generate(args: argparse.Namespace) -> int:
     paths = default_paths(Path(args.project_root))
     plan = read_json(paths.assets_plan)
-    validate_plan(plan)
+    validate_plan(plan, project_root=paths.project_root)
     ensure_workspace(paths)
     count = 0
     for screen in plan["screens"]:

@@ -473,6 +473,43 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
 
             self.assertEqual(exit_code, 1)
 
+    def test_review_command_allows_absolute_export_path_under_project_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            self.create_plan_with_one_candidate(root)
+            export_path = root / "src" / "assets" / "logo.png"
+
+            exit_code = cli_main([
+                "review",
+                "--project-root",
+                str(root),
+                "--export",
+                f"home-logo={export_path}",
+            ])
+
+            self.assertEqual(exit_code, 0)
+            plan = json.loads((root / ".pixsembly" / "assets" / "assets-plan.json").read_text(encoding="utf-8"))
+            asset = plan["screens"][0]["assets"][0]
+            self.assertEqual(asset["storage"]["user_requested_path"], str(export_path))
+            self.assertEqual(asset["storage"]["final_path"], str(export_path))
+
+    def test_review_command_rejects_absolute_export_path_outside_project_root(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            self.create_plan_with_one_candidate(root)
+            export_path = Path("/tmp/outside-logo.png")
+
+            with contextlib.redirect_stderr(io.StringIO()):
+                exit_code = cli_main([
+                    "review",
+                    "--project-root",
+                    str(root),
+                    "--export",
+                    f"home-logo={export_path}",
+                ])
+
+            self.assertEqual(exit_code, 1)
+
     def test_review_command_rejects_conflicting_actions_without_mutation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -788,8 +825,36 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
 
             self.assertEqual(exit_code, 0)
             prompt = (root / ".pixsembly" / "assets" / "asset-prompts" / "home" / "home-logo.md").read_text(encoding="utf-8")
-            self.assertIn("render an opaque rectangular image", prompt)
-            self.assertIn("Do not create transparency.", prompt)
+            for heading in ("## Goal", "## Reference", "## Subject", "## Background", "## Constraints"):
+                self.assertIn(heading, prompt)
+            self.assertIn("Render as an opaque rectangular image", prompt)
+            self.assertIn("Do not add transparency", prompt)
+
+    def test_write_prompts_uses_spec_template_for_transparent_assets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.create_plan_with_one_candidate(root)
+            self.assertEqual(cli_main(["review", "--project-root", str(root), "--confirm", "home-logo"]), 0)
+
+            exit_code = cli_main(["write-prompts", "--project-root", str(root)])
+
+            self.assertEqual(exit_code, 0)
+            prompt = (root / ".pixsembly" / "assets" / "asset-prompts" / "home" / "home-logo.md").read_text(encoding="utf-8")
+            for heading in ("## Goal", "## Reference", "## Subject", "## Background", "## Constraints"):
+                self.assertIn(heading, prompt)
+            for expected in (
+                "perfectly flat solid #000000 background",
+                "one uniform #000000 color with no shadows, gradients, texture, reflections, floor plane, or lighting variation",
+                "Do not use #000000 anywhere in the subject",
+                "No surrounding dashboard UI",
+                "No text labels unless the asset is explicitly a wordmark",
+                "No border",
+                "No mockup frame",
+                "No watermark",
+                "Leave generous padding around the subject",
+                "Preserve original proportions and visual weight",
+            ):
+                self.assertIn(expected, prompt)
 
     def test_write_prompts_is_idempotent_for_prompt_ready_assets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -845,6 +910,24 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
             self.assertIn("--ref", generation["draw_command"])
             self.assertIn("scripts/prepare_image_asset.py", generation["postprocess_command"][0])
             self.assertTrue(generation["dry_run"])
+
+            summary = (root / ".pixsembly" / "assets" / "reports" / "assets-summary.md").read_text(encoding="utf-8")
+            for expected in (
+                "Generation Commands",
+                "scripts/ask_draw.sh",
+                "scripts/prepare_image_asset.py",
+                "--key-threshold",
+                "62",
+                "--feather",
+                "54",
+                "--despill",
+                "--padding",
+                "10",
+                "Use HTML/CSS for cards, text, buttons, navigation, and common icons.",
+                "Use generated assets as standalone image assets.",
+                "Use source_bbox only as an initial layout hint.",
+            ):
+                self.assertIn(expected, summary)
 
     def test_generate_opaque_dry_run_uses_default_output_without_postprocess(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
