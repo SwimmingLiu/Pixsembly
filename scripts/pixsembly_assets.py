@@ -470,7 +470,7 @@ def validate_export_path(path: str) -> str:
         raise PixsemblyError("export path must be project-relative")
     if ".." in candidate.parts:
         raise PixsemblyError("export path cannot contain '..' segments")
-    if candidate.parts and candidate.parts[0].startswith("."):
+    if any(part.startswith(".") for part in candidate.parts):
         raise PixsemblyError("export path cannot target hidden or internal project directories")
     return path
 
@@ -658,7 +658,7 @@ def render_summary(plan: dict[str, Any]) -> str:
             f"  Checksum: {single_line_text(screen['checksum'])}",
         ])
     lines.extend(["", "## Pipeline Assets", ""])
-    pipeline_statuses = {"confirmed", "prompt_ready", "generating", "generated_raw", "post_processed", "generated"}
+    pipeline_statuses = {"confirmed", "prompt_ready", "generating", "generated_raw", "post_processed", "generated", "failed"}
     pipeline_count = 0
     for screen in plan.get("screens", []):
         for asset in screen.get("assets", []):
@@ -865,6 +865,12 @@ def repo_root_from_script() -> Path:
 def build_draw_command(paths: WorkspacePaths, asset: dict[str, Any]) -> list[str]:
     repo_root = repo_root_from_script()
     prompt_path = abs_pixsembly_path(paths, asset["prompt_file"])
+    try:
+        prompt = prompt_path.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise PixsemblyError(f"prompt file not found for asset {asset['id']}: {prompt_path}") from exc
+    except OSError as exc:
+        raise PixsemblyError(f"unable to read prompt file for asset {asset['id']}: {prompt_path}: {exc}") from exc
     output_path = abs_pixsembly_path(
         paths,
         asset["storage"]["raw_path"] if asset["background_strategy"].get("needs_transparency") else asset["storage"]["default_path"],
@@ -881,7 +887,7 @@ def build_draw_command(paths: WorkspacePaths, asset: dict[str, Any]) -> list[str
         "-o",
         str(output_path),
         "--prompt",
-        prompt_path.read_text(encoding="utf-8"),
+        prompt,
     ])
     return command
 
@@ -911,7 +917,9 @@ def maybe_run(command: list[str], *, dry_run: bool) -> None:
     try:
         subprocess.run(command, check=True)
     except subprocess.CalledProcessError as exc:
-        raise PixsemblyError(f"generation command failed: {command[0]}") from exc
+        raise PixsemblyError(f"generation command failed: {command[0]} exited with {exc.returncode}") from exc
+    except OSError as exc:
+        raise PixsemblyError(f"unable to run generation command: {command[0]}: {exc}") from exc
 
 
 def export_if_requested(paths: WorkspacePaths, asset: dict[str, Any], *, dry_run: bool) -> None:
@@ -938,6 +946,13 @@ def export_if_requested(paths: WorkspacePaths, asset: dict[str, Any], *, dry_run
     storage["copied_from_pixsembly"] = True
 
 
+def persist_generation_state(paths: WorkspacePaths, plan: dict[str, Any]) -> None:
+    validate_plan(plan)
+    write_json(paths.assets_plan, plan)
+    paths.summary.parent.mkdir(parents=True, exist_ok=True)
+    paths.summary.write_text(render_summary(plan), encoding="utf-8")
+
+
 def command_generate(args: argparse.Namespace) -> int:
     paths = default_paths(Path(args.project_root))
     plan = read_json(paths.assets_plan)
@@ -948,28 +963,34 @@ def command_generate(args: argparse.Namespace) -> int:
         for asset in screen["assets"]:
             if asset["status"] != "prompt_ready":
                 continue
-            draw_command = build_draw_command(paths, asset)
-            generation = {
-                "dry_run": bool(args.dry_run),
-                "draw_command": draw_command,
-            }
+            generation = {"dry_run": bool(args.dry_run)}
             asset["generation"] = generation
-            maybe_run(draw_command, dry_run=args.dry_run)
-            if asset["background_strategy"].get("needs_transparency"):
+            try:
+                draw_command = build_draw_command(paths, asset)
+                generation["draw_command"] = draw_command
+                maybe_run(draw_command, dry_run=args.dry_run)
+                if asset["background_strategy"].get("needs_transparency"):
+                    if not args.dry_run:
+                        asset["status"] = "generated_raw"
+                        persist_generation_state(paths, plan)
+                    postprocess_command = build_postprocess_command(paths, asset)
+                    generation["postprocess_command"] = postprocess_command
+                    maybe_run(postprocess_command, dry_run=args.dry_run)
+                    if not args.dry_run:
+                        asset["status"] = "post_processed"
+                        persist_generation_state(paths, plan)
                 if not args.dry_run:
-                    asset["status"] = "generated_raw"
-                postprocess_command = build_postprocess_command(paths, asset)
-                generation["postprocess_command"] = postprocess_command
-                maybe_run(postprocess_command, dry_run=args.dry_run)
+                    asset["status"] = "generated"
+                export_if_requested(paths, asset, dry_run=args.dry_run)
                 if not args.dry_run:
-                    asset["status"] = "post_processed"
-            if not args.dry_run:
-                asset["status"] = "generated"
-            export_if_requested(paths, asset, dry_run=args.dry_run)
+                    persist_generation_state(paths, plan)
+            except PixsemblyError as exc:
+                asset["status"] = "failed"
+                generation["error"] = str(exc)
+                persist_generation_state(paths, plan)
+                raise
             count += 1
-    validate_plan(plan)
-    write_json(paths.assets_plan, plan)
-    paths.summary.write_text(render_summary(plan), encoding="utf-8")
+    persist_generation_state(paths, plan)
     print(f"processed {count} assets")
     print(f"wrote {paths.summary}")
     return 0

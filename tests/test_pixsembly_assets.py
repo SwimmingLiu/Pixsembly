@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -584,6 +585,24 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
 
             self.assertEqual(exit_code, 1)
 
+    def test_review_command_rejects_nested_hidden_export_paths(self) -> None:
+        for export_path in ("src/.git/hooks/post-commit", "dist/.pixsembly/logo.png"):
+            with self.subTest(export_path=export_path):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    self.create_plan_with_one_candidate(root)
+
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        exit_code = cli_main([
+                            "review",
+                            "--project-root",
+                            str(root),
+                            "--export",
+                            f"home-logo={export_path}",
+                        ])
+
+                    self.assertEqual(exit_code, 1)
+
     def test_review_command_rejects_no_actions_without_mutation(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -925,6 +944,56 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
             updated = json.loads(plan_path.read_text(encoding="utf-8"))
             self.assertFalse(updated["screens"][0]["assets"][0]["storage"]["copied_from_pixsembly"])
 
+    def test_generate_real_transparent_asset_persists_failed_status_when_postprocess_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.create_plan_with_one_candidate(root)
+            self.assertEqual(cli_main(["review", "--project-root", str(root), "--confirm", "home-logo"]), 0)
+            self.assertEqual(cli_main(["crop-refs", "--project-root", str(root)]), 0)
+            self.assertEqual(cli_main(["write-prompts", "--project-root", str(root)]), 0)
+            plan_path = root / ".pixsembly" / "assets" / "assets-plan.json"
+
+            def fake_run(command: list[str], *, check: bool) -> None:
+                if "prepare_image_asset.py" in command[0]:
+                    raise subprocess.CalledProcessError(2, command)
+                output_path = Path(command[command.index("-o") + 1])
+                output_path.parent.mkdir(parents=True, exist_ok=True)
+                Image.new("RGB", (16, 16), "#000000").save(output_path)
+
+            with mock.patch("scripts.pixsembly_assets.subprocess.run", side_effect=fake_run):
+                with contextlib.redirect_stderr(io.StringIO()):
+                    exit_code = cli_main(["generate", "--project-root", str(root)])
+
+            self.assertEqual(exit_code, 1)
+            updated = json.loads(plan_path.read_text(encoding="utf-8"))
+            asset = updated["screens"][0]["assets"][0]
+            self.assertEqual(asset["status"], "failed")
+            self.assertIn("error", asset["generation"])
+            self.assertIn("prepare_image_asset.py", asset["generation"]["error"])
+            self.assertTrue((root / ".pixsembly" / "assets" / "generated" / "home" / "raw" / "home-logo.png").exists())
+            summary = (root / ".pixsembly" / "assets" / "reports" / "assets-summary.md").read_text(encoding="utf-8")
+            self.assertIn("Status: failed", summary)
+
+    def test_generate_missing_prompt_file_marks_asset_failed_without_traceback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.create_plan_with_one_candidate(root)
+            self.assertEqual(cli_main(["review", "--project-root", str(root), "--confirm", "home-logo"]), 0)
+            self.assertEqual(cli_main(["write-prompts", "--project-root", str(root)]), 0)
+            plan_path = root / ".pixsembly" / "assets" / "assets-plan.json"
+            (root / ".pixsembly" / "assets" / "asset-prompts" / "home" / "home-logo.md").unlink()
+
+            with mock.patch("scripts.pixsembly_assets.subprocess.run") as run_mock:
+                with contextlib.redirect_stderr(io.StringIO()):
+                    exit_code = cli_main(["generate", "--project-root", str(root)])
+
+            self.assertEqual(exit_code, 1)
+            run_mock.assert_not_called()
+            updated = json.loads(plan_path.read_text(encoding="utf-8"))
+            asset = updated["screens"][0]["assets"][0]
+            self.assertEqual(asset["status"], "failed")
+            self.assertIn("prompt file not found", asset["generation"]["error"])
+
     def test_generate_rejects_existing_export_target_without_overwrite(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1124,7 +1193,7 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
             validate_plan(plan)
 
     def test_validate_plan_rejects_unsafe_user_requested_storage_path(self) -> None:
-        for user_requested_path in (".git/hooks/x", "../x.png"):
+        for user_requested_path in (".git/hooks/x", "../x.png", "src/.git/hooks/post-commit", "dist/.pixsembly/logo.png"):
             with self.subTest(user_requested_path=user_requested_path):
                 plan = valid_plan_with_asset()
                 storage = plan["screens"][0]["assets"][0]["storage"]
