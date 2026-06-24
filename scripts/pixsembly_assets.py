@@ -170,6 +170,14 @@ def screen_by_id(plan: dict[str, Any], screen_id: str) -> dict[str, Any]:
     raise PixsemblyError(f"unknown screen id: {screen_id}")
 
 
+def find_asset(plan: dict[str, Any], asset_id: str) -> dict[str, Any]:
+    for screen in plan.get("screens", []):
+        for asset in screen.get("assets", []):
+            if asset.get("id") == asset_id:
+                return asset
+    raise PixsemblyError(f"unknown asset id: {asset_id}")
+
+
 def rel_asset_paths(screen_id: str, asset_id: str) -> dict[str, Any]:
     validate_safe_slug(screen_id, field_name="screen id")
     validate_safe_slug(asset_id, field_name="asset id")
@@ -377,6 +385,39 @@ def parse_screen_arg(raw: str) -> tuple[str, Path]:
     return screen_id, Path(path)
 
 
+def parse_assignment(raw: str) -> tuple[str, str]:
+    if "=" not in raw:
+        raise PixsemblyError("assignment must look like asset-id=path")
+    asset_id, value = raw.split("=", 1)
+    asset_id = validate_safe_slug(asset_id.strip(), field_name="asset id")
+    value = value.strip()
+    if not value:
+        raise PixsemblyError("assignment path must be a non-empty string")
+    return asset_id, value
+
+
+def validate_export_path(path: str) -> str:
+    if not isinstance(path, str) or not path:
+        raise PixsemblyError("export path must be a non-empty string")
+    candidate = Path(path)
+    if candidate.is_absolute():
+        raise PixsemblyError("export path must be project-relative")
+    if ".." in candidate.parts:
+        raise PixsemblyError("export path cannot contain '..' segments")
+    return path
+
+
+def record_history(asset: dict[str, Any], *, round_number: int, action: str, note: str) -> None:
+    history = asset.setdefault("history", [])
+    if not isinstance(history, list):
+        raise PixsemblyError("asset.history must be a list")
+    history.append({
+        "round": round_number,
+        "action": action,
+        "note": note,
+    })
+
+
 def render_review_markdown(plan: dict[str, Any]) -> str:
     lines = [
         "# Pixsembly Asset Review",
@@ -488,6 +529,48 @@ def command_import_candidates(args: argparse.Namespace) -> int:
     return 0
 
 
+def command_review(args: argparse.Namespace) -> int:
+    paths = default_paths(Path(args.project_root))
+    plan = read_json(paths.assets_plan)
+    validate_plan(plan)
+
+    exports = [parse_assignment(raw) for raw in args.export]
+    for asset_id in args.confirm:
+        find_asset(plan, asset_id)
+    for asset_id in args.reject:
+        find_asset(plan, asset_id)
+    for asset_id, export_path in exports:
+        find_asset(plan, asset_id)
+        validate_export_path(export_path)
+
+    round_number = int(plan.get("review_round", 1)) + 1
+    plan["review_round"] = round_number
+
+    for asset_id in args.confirm:
+        asset = find_asset(plan, asset_id)
+        asset["status"] = "confirmed"
+        record_history(asset, round_number=round_number, action="confirmed", note="User confirmed asset.")
+    for asset_id in args.reject:
+        asset = find_asset(plan, asset_id)
+        asset["status"] = "rejected"
+        record_history(asset, round_number=round_number, action="rejected", note="User rejected asset.")
+    for asset_id, export_path in exports:
+        asset = find_asset(plan, asset_id)
+        storage = asset["storage"]
+        storage["user_requested_path"] = export_path
+        storage["final_path"] = export_path
+        storage["copied_from_pixsembly"] = False
+        record_history(asset, round_number=round_number, action="export_path_set", note=f"User requested export path: {export_path}")
+
+    validate_plan(plan)
+    ensure_workspace(paths)
+    write_json(paths.assets_plan, plan)
+    paths.assets_review.write_text(render_review_markdown(plan), encoding="utf-8")
+    print(f"wrote {paths.assets_plan}")
+    print(f"wrote {paths.assets_review}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Manage Pixsembly asset-stage plans.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -498,6 +581,11 @@ def build_parser() -> argparse.ArgumentParser:
     import_candidates = sub.add_parser("import-candidates", help="Import structured asset candidates into an existing assets plan.")
     import_candidates.add_argument("--project-root", default=".")
     import_candidates.add_argument("--candidates", required=True)
+    review = sub.add_parser("review", help="Apply user review decisions to asset candidates.")
+    review.add_argument("--project-root", default=".")
+    review.add_argument("--confirm", action="append", default=[], help="Asset id to confirm.")
+    review.add_argument("--reject", action="append", default=[], help="Asset id to reject.")
+    review.add_argument("--export", action="append", default=[], help="asset-id=project/relative/path.png")
     return parser
 
 
@@ -509,6 +597,8 @@ def cli_main(argv: list[str] | None = None) -> int:
             return command_init(args)
         if args.command == "import-candidates":
             return command_import_candidates(args)
+        if args.command == "review":
+            return command_review(args)
         raise PixsemblyError(f"unknown command: {args.command}")
     except PixsemblyError as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)

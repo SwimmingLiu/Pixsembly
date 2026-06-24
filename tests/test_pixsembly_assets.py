@@ -46,6 +46,25 @@ def valid_plan_with_asset() -> dict:
 
 
 class PixsemblyAssetsCoreTests(unittest.TestCase):
+    def create_plan_with_one_candidate(self, root: Path) -> None:
+        image_path = root / "home.png"
+        candidates_path = root / "candidates.json"
+        Image.new("RGB", (100, 80), "#345678").save(image_path)
+        self.assertEqual(cli_main(["init", "--project-root", str(root), "--project-name", "demo", "--screen", f"home={image_path}"]), 0)
+        candidates_path.write_text(json.dumps({
+            "screen_id": "home",
+            "assets": [{
+                "id": "home-logo",
+                "label": "Logo",
+                "category": "logo",
+                "source_bbox": {"x": 10, "y": 12, "width": 30, "height": 20},
+                "rationale": "Brand mark should be preserved.",
+                "background_strategy": {"needs_transparency": True, "mode": "key_color", "color": "#000000", "reason": "Black is absent."},
+                "subject": "A blue logo mark.",
+            }],
+        }), encoding="utf-8")
+        self.assertEqual(cli_main(["import-candidates", "--project-root", str(root), "--candidates", str(candidates_path)]), 0)
+
     def test_default_paths_live_under_pixsembly_without_source_directory(self) -> None:
         paths = default_paths(Path("/project"))
 
@@ -350,6 +369,82 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
             self.assertNotIn("\n## Injected\n", review)
             self.assertNotIn("\n## Injected Subject\n", review)
             self.assertIn("Rationale: Glass hero art. ## Injected", review)
+
+    def test_review_command_confirms_rejects_and_records_export_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.create_plan_with_one_candidate(root)
+
+            exit_code = cli_main([
+                "review",
+                "--project-root",
+                str(root),
+                "--confirm",
+                "home-logo",
+                "--export",
+                "home-logo=src/assets/logo.png",
+            ])
+
+            self.assertEqual(exit_code, 0)
+            plan = json.loads((root / ".pixsembly" / "assets" / "assets-plan.json").read_text(encoding="utf-8"))
+            asset = plan["screens"][0]["assets"][0]
+            self.assertEqual(asset["status"], "confirmed")
+            self.assertEqual(asset["storage"]["user_requested_path"], "src/assets/logo.png")
+            self.assertEqual(asset["storage"]["final_path"], "src/assets/logo.png")
+            self.assertTrue(any(event["action"] == "confirmed" for event in asset["history"]))
+            self.assertEqual(plan["review_round"], 2)
+
+    def test_review_command_rejects_asset_and_records_history(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.create_plan_with_one_candidate(root)
+
+            exit_code = cli_main([
+                "review",
+                "--project-root",
+                str(root),
+                "--reject",
+                "home-logo",
+            ])
+
+            self.assertEqual(exit_code, 0)
+            plan = json.loads((root / ".pixsembly" / "assets" / "assets-plan.json").read_text(encoding="utf-8"))
+            asset = plan["screens"][0]["assets"][0]
+            self.assertEqual(asset["status"], "rejected")
+            self.assertTrue(any(event["action"] == "rejected" for event in asset["history"]))
+            self.assertEqual(plan["review_round"], 2)
+
+    def test_review_command_rejects_unknown_asset_id(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.create_plan_with_one_candidate(root)
+
+            with contextlib.redirect_stderr(io.StringIO()):
+                exit_code = cli_main([
+                    "review",
+                    "--project-root",
+                    str(root),
+                    "--confirm",
+                    "missing-logo",
+                ])
+
+            self.assertEqual(exit_code, 1)
+
+    def test_review_command_rejects_unsafe_export_path(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.create_plan_with_one_candidate(root)
+
+            with contextlib.redirect_stderr(io.StringIO()):
+                exit_code = cli_main([
+                    "review",
+                    "--project-root",
+                    str(root),
+                    "--export",
+                    "home-logo=../outside.png",
+                ])
+
+            self.assertEqual(exit_code, 1)
 
     def test_cli_init_rejects_unsafe_screen_id(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
