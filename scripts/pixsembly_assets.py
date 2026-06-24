@@ -615,6 +615,31 @@ def render_review_markdown(plan: dict[str, Any]) -> str:
     return "\n".join(lines).rstrip() + "\n"
 
 
+def render_user_review_list(assets: list[dict[str, Any]]) -> str:
+    if not assets:
+        return "No proposed assets for human review."
+    lines = ["Proposed assets for human review:"]
+    for index, asset in enumerate(assets, start=1):
+        bbox = asset.get("source_bbox", {})
+        if bbox:
+            bounds = f"bbox x={bbox['x']}, y={bbox['y']}, w={bbox['width']}, h={bbox['height']}"
+        else:
+            bounds = "bbox none"
+        strategy = asset["background_strategy"]
+        transparency = "yes" if strategy["needs_transparency"] else "no"
+        key_color = strategy.get("color") if strategy["needs_transparency"] else "none"
+        label = single_line_text(asset.get("label", ""))
+        category = single_line_text(asset.get("category", ""))
+        rationale = single_line_text(asset.get("rationale", ""))
+        lines.append(
+            f"{index}. {asset['id']} - {label} "
+            f"({category}; {bounds}; transparency {transparency}, key color {key_color})"
+        )
+        if rationale:
+            lines.append(f"   Reason: {rationale}")
+    return "\n".join(lines)
+
+
 def render_prompt(asset: dict[str, Any]) -> str:
     strategy = asset["background_strategy"]
     label = single_line_text(asset.get("label", ""))
@@ -867,6 +892,7 @@ def command_import_candidates(args: argparse.Namespace) -> int:
     paths.assets_review.write_text(render_review_markdown(plan), encoding="utf-8")
     print(f"wrote {paths.assets_plan}")
     print(f"wrote {paths.assets_review}")
+    print(render_user_review_list(normalized_assets))
     return 0
 
 

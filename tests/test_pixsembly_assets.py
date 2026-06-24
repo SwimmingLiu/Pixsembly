@@ -91,6 +91,8 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
         self.assertIn(".pixsembly/assets/assets-plan.json", text)
         self.assertIn("No `.pixsembly/source/` directory should be created.", text)
         self.assertIn("Generated asset images must contain only the split element body", text)
+        self.assertIn("Do not paste the raw `.pixsembly/assets/assets-review.md` body to the user.", text)
+        self.assertIn("numbered list", text)
         self.assertIn("avoid `#ffffff`", text)
         for script_name in (
             "pixsembly_assets.py",
@@ -238,6 +240,51 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
             self.assertIn("home-hero-illustration", review)
             self.assertIn("Bounds: x=10, y=12, w=30, h=20", review)
             self.assertIn("Status: proposed", review)
+
+    def test_import_candidates_prints_numbered_user_review_list_not_markdown_body(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image_path = root / "home.png"
+            candidates_path = root / "candidates.json"
+            Image.new("RGB", (120, 90), "#345678").save(image_path)
+            self.assertEqual(cli_main(["init", "--project-root", str(root), "--project-name", "demo", "--screen", f"home={image_path}"]), 0)
+            candidates_path.write_text(json.dumps({
+                "screen_id": "home",
+                "assets": [
+                    {
+                        "id": "hero-illustration",
+                        "label": "Hero illustration",
+                        "category": "complex_illustration",
+                        "source_bbox": {"x": 10, "y": 12, "width": 30, "height": 20},
+                        "rationale": "Glass hero art should be generated.",
+                        "background_strategy": {"needs_transparency": True, "mode": "key_color", "color": "#ff00ff", "reason": "Magenta is absent."},
+                        "subject": "A glass analytics cluster.",
+                    },
+                    {
+                        "id": "logo-mark",
+                        "label": "Logo mark",
+                        "category": "logo",
+                        "source_bbox": {"x": 60, "y": 12, "width": 20, "height": 20},
+                        "rationale": "Brand mark should stay precise.",
+                        "background_strategy": {"needs_transparency": True, "mode": "key_color", "color": "#00ff00", "reason": "Green is absent."},
+                        "subject": "A small brand mark.",
+                    },
+                ],
+            }), encoding="utf-8")
+
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                exit_code = cli_main(["import-candidates", "--project-root", str(root), "--candidates", str(candidates_path)])
+
+            self.assertEqual(exit_code, 0)
+            output = stdout.getvalue()
+            self.assertIn("Proposed assets for human review:", output)
+            self.assertIn("1. hero-illustration - Hero illustration", output)
+            self.assertIn("2. logo-mark - Logo mark", output)
+            self.assertIn("bbox x=10, y=12, w=30, h=20", output)
+            self.assertIn("transparency yes, key color #ff00ff", output)
+            self.assertNotIn("# Pixsembly Asset Review", output)
+            self.assertNotIn("### hero-illustration", output)
 
     def test_import_candidates_rejects_unsafe_asset_ids(self) -> None:
         for asset_id in ("../bad", "hero/art"):

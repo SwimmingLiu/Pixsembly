@@ -30,6 +30,7 @@ Do not use this for the first-stage UI mockup ideation flow, or for final HTML/C
 - Keep source images at their original user-provided path; they are only referenced by metadata.
 - Use `.pixsembly/assets/assets-plan.json` as the source of truth.
 - Use `.pixsembly/assets/assets-review.md` for human review.
+- Do not paste the raw `.pixsembly/assets/assets-review.md` body to the user. Present proposed split elements as a numbered list with id, label, category, bbox, transparency/key-color choice, and reason.
 - Use `source_bbox` only for reference cropping, review localization, and later reconstruction hints.
 - Generated asset images must contain only the split element body, not the element at its original canvas position.
 - Default final assets go to `.pixsembly/assets/generated/<screen-id>/<asset-id>.png`.
@@ -39,7 +40,7 @@ Do not use this for the first-stage UI mockup ideation flow, or for final HTML/C
 
 1. Analyze the source design image and propose asset candidates.
 2. Import candidates into the Pixsembly plan.
-3. Ask the user to review, confirm, reject, or revise candidates.
+3. Ask the user to review, confirm, reject, or revise candidates using the numbered list printed by the import command.
 4. Repeat candidate review until the required split elements are confirmed.
 5. Crop reference images for confirmed assets.
 6. Write generation prompts and the asset summary.
