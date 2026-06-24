@@ -76,6 +76,19 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
         self.assertIn("生成素材图片只包含被拆分出来的元素本体", text)
         self.assertIn("默认 key color 候选不包含 `#ffffff`", text)
 
+    def test_project_skill_installs_pixsembly_cut_as_standalone_skill(self) -> None:
+        skill_path = Path(".codex/skills/pixsembly-cut/SKILL.md")
+        text = skill_path.read_text(encoding="utf-8")
+
+        self.assertFalse(Path(".codex/skills/draw-ui/SKILL.md").exists())
+        self.assertIn("name: pixsembly-cut", text)
+        self.assertIn("Use when a confirmed UI mockup or design screenshot needs complex visual elements separated", text)
+        self.assertIn("scripts/pixsembly_assets.py", text)
+        self.assertIn(".pixsembly/assets/assets-plan.json", text)
+        self.assertIn("No `.pixsembly/source/` directory should be created.", text)
+        self.assertIn("Generated asset images must contain only the split element body", text)
+        self.assertIn("avoid `#ffffff`", text)
+
     def test_default_paths_live_under_pixsembly_without_source_directory(self) -> None:
         paths = default_paths(Path("/project"))
 
