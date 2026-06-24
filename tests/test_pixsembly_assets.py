@@ -550,6 +550,81 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
 
             self.assertEqual(exit_code, 1)
 
+    def test_crop_refs_writes_only_reference_crops_not_source_copy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.create_plan_with_one_candidate(root)
+            self.assertEqual(cli_main(["review", "--project-root", str(root), "--confirm", "home-logo"]), 0)
+
+            exit_code = cli_main(["crop-refs", "--project-root", str(root)])
+
+            self.assertEqual(exit_code, 0)
+            crop = root / ".pixsembly" / "assets" / "refs" / "home" / "home-logo-crop.png"
+            self.assertTrue(crop.exists())
+            with Image.open(crop) as img:
+                self.assertEqual(img.size, (30, 20))
+            self.assertFalse((root / ".pixsembly" / "source").exists())
+
+    def test_crop_refs_skips_proposed_and_rejected_assets(self) -> None:
+        crop_statuses = ("confirmed", "prompt_ready", "generated_raw", "post_processed", "generated")
+        skipped_statuses = ("proposed", "rejected")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.create_plan_with_one_candidate(root)
+            plan_path = root / ".pixsembly" / "assets" / "assets-plan.json"
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            template = plan["screens"][0]["assets"][0]
+            plan["screens"][0]["assets"] = []
+            for index, status in enumerate(crop_statuses + skipped_statuses):
+                asset = json.loads(json.dumps(template))
+                asset["id"] = f"asset-{index}"
+                asset["label"] = f"Asset {index}"
+                asset["status"] = status
+                asset["reference_crop"] = f"assets/refs/home/asset-{index}-crop.png"
+                asset["storage"]["default_path"] = f"assets/generated/home/asset-{index}.png"
+                asset["storage"]["raw_path"] = f"assets/generated/home/raw/asset-{index}.png"
+                asset["storage"]["final_path"] = f"assets/generated/home/asset-{index}.png"
+                asset["prompt_file"] = f"assets/asset-prompts/home/asset-{index}.md"
+                plan["screens"][0]["assets"].append(asset)
+            plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+            exit_code = cli_main(["crop-refs", "--project-root", str(root)])
+
+            self.assertEqual(exit_code, 0)
+            for index, status in enumerate(crop_statuses + skipped_statuses):
+                with self.subTest(status=status):
+                    crop = root / ".pixsembly" / "assets" / "refs" / "home" / f"asset-{index}-crop.png"
+                    self.assertEqual(crop.exists(), status in crop_statuses)
+
+    def test_crop_refs_returns_one_for_missing_source_image(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.create_plan_with_one_candidate(root)
+            self.assertEqual(cli_main(["review", "--project-root", str(root), "--confirm", "home-logo"]), 0)
+            (root / "home.png").unlink()
+
+            with contextlib.redirect_stderr(io.StringIO()):
+                exit_code = cli_main(["crop-refs", "--project-root", str(root)])
+
+            self.assertEqual(exit_code, 1)
+            self.assertFalse((root / ".pixsembly" / "assets" / "refs" / "home" / "home-logo-crop.png").exists())
+
+    def test_crop_refs_returns_one_for_invalid_persisted_bbox_without_crop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.create_plan_with_one_candidate(root)
+            self.assertEqual(cli_main(["review", "--project-root", str(root), "--confirm", "home-logo"]), 0)
+            plan_path = root / ".pixsembly" / "assets" / "assets-plan.json"
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            plan["screens"][0]["assets"][0]["source_bbox"]["width"] = 200
+            plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+            with contextlib.redirect_stderr(io.StringIO()):
+                exit_code = cli_main(["crop-refs", "--project-root", str(root)])
+
+            self.assertEqual(exit_code, 1)
+            self.assertFalse((root / ".pixsembly" / "assets" / "refs" / "home" / "home-logo-crop.png").exists())
+
     def test_cli_init_rejects_unsafe_screen_id(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

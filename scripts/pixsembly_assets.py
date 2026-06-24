@@ -14,6 +14,7 @@ from PIL import Image
 
 DEFAULT_KEY_COLORS = ["#00ff00", "#ff00ff", "#000000", "#0000ff", "#ffff00"]
 REVIEW_MUTABLE_STATUSES = {"proposed", "needs_review", "confirmed", "rejected"}
+CROP_REF_STATUSES = {"confirmed", "prompt_ready", "generated_raw", "post_processed", "generated"}
 VALID_STATUSES = {
     "proposed",
     "needs_review",
@@ -416,6 +417,30 @@ def validate_review_status(asset: dict[str, Any]) -> None:
         raise PixsemblyError(f"asset {asset.get('id', '<unknown>')} cannot be confirmed or rejected from status {status}")
 
 
+def abs_pixsembly_path(paths: WorkspacePaths, relative_path: str) -> Path:
+    return paths.pixsembly_dir / relative_path
+
+
+def crop_asset_reference(paths: WorkspacePaths, screen: dict[str, Any], asset: dict[str, Any]) -> Path:
+    if "source_bbox" not in asset:
+        raise PixsemblyError(f"asset has no source_bbox: {asset['id']}")
+    source = Path(screen["source_image"])
+    bbox = asset["source_bbox"]
+    validate_source_bbox(bbox, canvas_width=screen["width"], canvas_height=screen["height"])
+    target = abs_pixsembly_path(paths, asset["reference_crop"])
+    target.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with Image.open(source) as img:
+            x = bbox["x"]
+            y = bbox["y"]
+            width = bbox["width"]
+            height = bbox["height"]
+            img.crop((x, y, x + width, y + height)).save(target)
+    except Exception as exc:
+        raise PixsemblyError(f"unable to crop reference for asset {asset['id']}: {exc}") from exc
+    return target
+
+
 def record_history(asset: dict[str, Any], *, round_number: int, action: str, note: str) -> None:
     history = asset.setdefault("history", [])
     if not isinstance(history, list):
@@ -585,6 +610,20 @@ def command_review(args: argparse.Namespace) -> int:
     return 0
 
 
+def command_crop_refs(args: argparse.Namespace) -> int:
+    paths = default_paths(Path(args.project_root))
+    plan = read_json(paths.assets_plan)
+    validate_plan(plan)
+    count = 0
+    for screen in plan["screens"]:
+        for asset in screen["assets"]:
+            if asset["status"] in CROP_REF_STATUSES and "source_bbox" in asset:
+                crop_asset_reference(paths, screen, asset)
+                count += 1
+    print(f"wrote {count} reference crops")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Manage Pixsembly asset-stage plans.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -600,6 +639,8 @@ def build_parser() -> argparse.ArgumentParser:
     review.add_argument("--confirm", action="append", default=[], help="Asset id to confirm.")
     review.add_argument("--reject", action="append", default=[], help="Asset id to reject.")
     review.add_argument("--export", action="append", default=[], help="asset-id=project/relative/path.png")
+    crop_refs = sub.add_parser("crop-refs", help="Crop confirmed asset reference images from source mockups.")
+    crop_refs.add_argument("--project-root", default=".")
     return parser
 
 
@@ -613,6 +654,8 @@ def cli_main(argv: list[str] | None = None) -> int:
             return command_import_candidates(args)
         if args.command == "review":
             return command_review(args)
+        if args.command == "crop-refs":
+            return command_crop_refs(args)
         raise PixsemblyError(f"unknown command: {args.command}")
     except PixsemblyError as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
