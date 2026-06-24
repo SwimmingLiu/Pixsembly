@@ -139,6 +139,129 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
             self.assertEqual(plan_json["screens"][0]["assets"], [])
             self.assertFalse((root / ".pixsembly" / "source").exists())
 
+    def test_import_candidates_writes_plan_and_review_markdown(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image_path = root / "home.png"
+            candidates_path = root / "candidates.json"
+            Image.new("RGB", (100, 80), "#345678").save(image_path)
+            self.assertEqual(cli_main(["init", "--project-root", str(root), "--project-name", "demo", "--screen", f"home={image_path}"]), 0)
+            candidates_path.write_text(json.dumps({
+                "screen_id": "home",
+                "assets": [{
+                    "id": "home-hero-illustration",
+                    "label": "Hero illustration",
+                    "category": "complex_illustration",
+                    "status": "confirmed",
+                    "source_bbox": {"x": 10, "y": 12, "width": 30, "height": 20},
+                    "rationale": "Glass hero art should be generated as a standalone asset.",
+                    "background_strategy": {"needs_transparency": True, "mode": "key_color", "color": "#ff00ff", "reason": "Magenta is absent."},
+                    "subject": "A glass analytics cluster."
+                }]
+            }), encoding="utf-8")
+
+            exit_code = cli_main(["import-candidates", "--project-root", str(root), "--candidates", str(candidates_path)])
+
+            self.assertEqual(exit_code, 0)
+            plan = json.loads((root / ".pixsembly" / "assets" / "assets-plan.json").read_text(encoding="utf-8"))
+            asset = plan["screens"][0]["assets"][0]
+            self.assertEqual(asset["status"], "proposed")
+            self.assertEqual(asset["storage"]["default_path"], "assets/generated/home/home-hero-illustration.png")
+            self.assertEqual(asset["reference_crop"], "assets/refs/home/home-hero-illustration-crop.png")
+            review = (root / ".pixsembly" / "assets" / "assets-review.md").read_text(encoding="utf-8")
+            self.assertIn("# Pixsembly Asset Review", review)
+            self.assertIn("home-hero-illustration", review)
+            self.assertIn("Bounds: x=10, y=12, w=30, h=20", review)
+            self.assertIn("Status: proposed", review)
+
+    def test_import_candidates_rejects_unsafe_asset_ids(self) -> None:
+        for asset_id in ("../bad", "hero/art"):
+            with self.subTest(asset_id=asset_id):
+                with tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    image_path = root / "home.png"
+                    candidates_path = root / "candidates.json"
+                    Image.new("RGB", (100, 80), "#345678").save(image_path)
+                    self.assertEqual(cli_main(["init", "--project-root", str(root), "--project-name", "demo", "--screen", f"home={image_path}"]), 0)
+                    candidates_path.write_text(json.dumps({
+                        "screen_id": "home",
+                        "assets": [{
+                            "id": asset_id,
+                            "label": "Hero illustration",
+                            "category": "complex_illustration",
+                            "source_bbox": {"x": 10, "y": 12, "width": 30, "height": 20},
+                            "rationale": "Glass hero art should be generated as a standalone asset.",
+                            "background_strategy": {"needs_transparency": True, "mode": "key_color", "color": "#ff00ff"},
+                        }],
+                    }), encoding="utf-8")
+
+                    with contextlib.redirect_stderr(io.StringIO()):
+                        exit_code = cli_main(["import-candidates", "--project-root", str(root), "--candidates", str(candidates_path)])
+
+                    self.assertEqual(exit_code, 1)
+
+    def test_import_candidates_rejects_duplicate_asset_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image_path = root / "home.png"
+            candidates_path = root / "candidates.json"
+            Image.new("RGB", (100, 80), "#345678").save(image_path)
+            self.assertEqual(cli_main(["init", "--project-root", str(root), "--project-name", "demo", "--screen", f"home={image_path}"]), 0)
+            candidates_path.write_text(json.dumps({
+                "screen_id": "home",
+                "assets": [
+                    {
+                        "id": "hero-art",
+                        "label": "Hero illustration",
+                        "category": "complex_illustration",
+                        "source_bbox": {"x": 10, "y": 12, "width": 30, "height": 20},
+                        "rationale": "Glass hero art should be generated as a standalone asset.",
+                        "background_strategy": {"needs_transparency": True, "mode": "key_color", "color": "#ff00ff"},
+                    },
+                    {
+                        "id": "hero-art",
+                        "label": "Hero illustration",
+                        "category": "complex_illustration",
+                        "source_bbox": {"x": 10, "y": 12, "width": 30, "height": 20},
+                        "rationale": "Glass hero art should be generated as a standalone asset.",
+                        "background_strategy": {"needs_transparency": True, "mode": "key_color", "color": "#ff00ff"},
+                    },
+                ],
+            }), encoding="utf-8")
+
+            with contextlib.redirect_stderr(io.StringIO()):
+                exit_code = cli_main(["import-candidates", "--project-root", str(root), "--candidates", str(candidates_path)])
+
+            self.assertEqual(exit_code, 1)
+
+    def test_import_candidates_rejects_existing_asset_ids(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image_path = root / "home.png"
+            first_candidates = root / "first-candidates.json"
+            second_candidates = root / "second-candidates.json"
+            Image.new("RGB", (100, 80), "#345678").save(image_path)
+            self.assertEqual(cli_main(["init", "--project-root", str(root), "--project-name", "demo", "--screen", f"home={image_path}"]), 0)
+            payload = {
+                "screen_id": "home",
+                "assets": [{
+                    "id": "hero-art",
+                    "label": "Hero illustration",
+                    "category": "complex_illustration",
+                    "source_bbox": {"x": 10, "y": 12, "width": 30, "height": 20},
+                    "rationale": "Glass hero art should be generated as a standalone asset.",
+                    "background_strategy": {"needs_transparency": True, "mode": "key_color", "color": "#ff00ff"},
+                }],
+            }
+            first_candidates.write_text(json.dumps(payload), encoding="utf-8")
+            second_candidates.write_text(json.dumps(payload), encoding="utf-8")
+            self.assertEqual(cli_main(["import-candidates", "--project-root", str(root), "--candidates", str(first_candidates)]), 0)
+
+            with contextlib.redirect_stderr(io.StringIO()):
+                exit_code = cli_main(["import-candidates", "--project-root", str(root), "--candidates", str(second_candidates)])
+
+            self.assertEqual(exit_code, 1)
+
     def test_cli_init_rejects_unsafe_screen_id(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -166,6 +166,86 @@ def screen_by_id(plan: dict[str, Any], screen_id: str) -> dict[str, Any]:
     raise PixsemblyError(f"unknown screen id: {screen_id}")
 
 
+def rel_asset_paths(screen_id: str, asset_id: str) -> dict[str, Any]:
+    validate_safe_slug(screen_id, field_name="screen id")
+    validate_safe_slug(asset_id, field_name="asset id")
+    default_path = f"assets/generated/{screen_id}/{asset_id}.png"
+    return {
+        "storage": {
+            "default_path": default_path,
+            "raw_path": f"assets/generated/{screen_id}/raw/{asset_id}.png",
+            "user_requested_path": "",
+            "final_path": default_path,
+            "copied_from_pixsembly": False,
+        },
+        "reference_crop": f"assets/refs/{screen_id}/{asset_id}-crop.png",
+        "prompt_file": f"assets/asset-prompts/{screen_id}/{asset_id}.md",
+    }
+
+
+def normalize_background_strategy(raw_strategy: Any) -> dict[str, Any]:
+    if raw_strategy is None:
+        raw_strategy = {}
+    if not isinstance(raw_strategy, dict):
+        raise PixsemblyError("background_strategy must be a dict")
+    needs_transparency = raw_strategy.get("needs_transparency", False)
+    if not isinstance(needs_transparency, bool):
+        raise PixsemblyError("background_strategy.needs_transparency must be a boolean")
+    mode = raw_strategy.get("mode", "key_color" if needs_transparency else "opaque")
+    color = str(raw_strategy.get("color", DEFAULT_KEY_COLORS[0])).lower()
+    strategy = {
+        "needs_transparency": needs_transparency,
+        "mode": mode,
+        "color": color,
+        "candidate_colors": list(raw_strategy.get("candidate_colors", DEFAULT_KEY_COLORS)),
+        "rejected_colors": list(raw_strategy.get("rejected_colors", [])),
+        "reason": raw_strategy.get("reason", "Imported candidate did not include a background strategy reason."),
+    }
+    validate_background_strategy(strategy)
+    return strategy
+
+
+def normalize_source_bbox(raw_bbox: Any) -> dict[str, Any] | None:
+    if raw_bbox is None:
+        return None
+    if not isinstance(raw_bbox, dict):
+        raise PixsemblyError("source_bbox must be a dict")
+    bbox = dict(raw_bbox)
+    bbox.setdefault("purpose", "reference_crop_and_reconstruction_hint")
+    return bbox
+
+
+def normalize_asset(raw: dict[str, Any], *, screen: dict[str, Any], review_round: int) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise PixsemblyError("candidate asset must be a dict")
+    screen_id = validate_safe_slug(screen["id"], field_name="screen id")
+    asset_id = validate_safe_slug(raw.get("id"), field_name="asset id")
+    paths = rel_asset_paths(screen_id, asset_id)
+    asset = {
+        "id": asset_id,
+        "label": validate_str(raw.get("label"), field_name="asset.label"),
+        "category": validate_str(raw.get("category"), field_name="asset.category"),
+        "status": "proposed",
+        "rationale": validate_str(raw.get("rationale"), field_name="asset.rationale"),
+        "background_strategy": normalize_background_strategy(raw.get("background_strategy")),
+        "storage": paths["storage"],
+        "reference_crop": paths["reference_crop"],
+        "prompt_file": paths["prompt_file"],
+        "history": [{
+            "round": review_round,
+            "action": "proposed",
+            "note": "Imported structured candidate.",
+        }],
+    }
+    source_bbox = normalize_source_bbox(raw.get("source_bbox"))
+    if source_bbox is not None:
+        asset["source_bbox"] = source_bbox
+    if "subject" in raw:
+        asset["subject"] = raw["subject"]
+    validate_asset(asset, screen=screen)
+    return asset
+
+
 def validate_background_strategy(strategy: dict[str, Any]) -> None:
     if not isinstance(strategy, dict):
         raise PixsemblyError("background_strategy must be a dict")
@@ -193,7 +273,7 @@ def validate_asset(asset: dict[str, Any], *, screen: dict[str, Any]) -> None:
     for field in ("id", "label", "category", "status", "rationale", "background_strategy", "storage"):
         if field not in asset:
             raise PixsemblyError(f"asset {asset.get('id', '<unknown>')} missing field: {field}")
-    validate_str(asset["id"], field_name="asset.id")
+    validate_safe_slug(asset["id"], field_name="asset id")
     validate_str(asset["label"], field_name="asset.label")
     validate_str(asset["category"], field_name="asset.category")
     validate_str(asset["status"], field_name="asset.status")
@@ -233,8 +313,13 @@ def validate_plan(plan: dict[str, Any]) -> None:
         validate_str(screen["checksum"], field_name="screen.checksum")
         if not isinstance(screen["assets"], list):
             raise PixsemblyError("screen.assets must be a list")
+        asset_ids = set()
         for asset in screen["assets"]:
             validate_asset(asset, screen=screen)
+            asset_id = asset["id"]
+            if asset_id in asset_ids:
+                raise PixsemblyError(f"duplicate asset id in screen {screen_id}: {asset_id}")
+            asset_ids.add(asset_id)
 
 
 def parse_screen_arg(raw: str) -> tuple[str, Path]:
@@ -244,6 +329,53 @@ def parse_screen_arg(raw: str) -> tuple[str, Path]:
     screen_id = screen_id.strip()
     validate_safe_slug(screen_id, field_name="screen id")
     return screen_id, Path(path)
+
+
+def render_review_markdown(plan: dict[str, Any]) -> str:
+    lines = [
+        "# Pixsembly Asset Review",
+        "",
+        f"Project: {plan.get('project_name', '')}",
+        f"Status: {plan.get('status', '')}",
+        f"Review round: {plan.get('review_round', '')}",
+        "",
+    ]
+    for screen in plan.get("screens", []):
+        lines.extend([
+            f"## Screen: {screen['id']}",
+            "",
+            f"Source image: {screen['source_image']}",
+            f"Canvas: {screen['width']} x {screen['height']}",
+            "",
+        ])
+        assets = screen.get("assets", [])
+        if not assets:
+            lines.extend(["No proposed assets.", ""])
+            continue
+        for asset in assets:
+            strategy = asset["background_strategy"]
+            storage = asset["storage"]
+            bbox = asset.get("source_bbox")
+            if bbox:
+                bounds = f"x={bbox['x']}, y={bbox['y']}, w={bbox['width']}, h={bbox['height']}"
+            else:
+                bounds = "none"
+            lines.extend([
+                f"### {asset['id']}",
+                "",
+                f"Status: {asset['status']}",
+                f"Category: {asset['category']}",
+                f"Bounds: {bounds}",
+                f"Transparency: {strategy['needs_transparency']}",
+                f"Key color: {strategy.get('color', '')}",
+                f"Storage: {storage['final_path']}",
+                f"Raw storage: {storage['raw_path']}",
+                f"Reference crop: {asset.get('reference_crop', '')}",
+                f"Prompt file: {asset.get('prompt_file', '')}",
+                f"Rationale: {asset['rationale']}",
+                "",
+            ])
+    return "\n".join(lines).rstrip() + "\n"
 
 
 def command_init(args: argparse.Namespace) -> int:
@@ -269,6 +401,38 @@ def command_init(args: argparse.Namespace) -> int:
     return 0
 
 
+def command_import_candidates(args: argparse.Namespace) -> int:
+    paths = default_paths(Path(args.project_root))
+    plan = read_json(paths.assets_plan)
+    validate_plan(plan)
+    candidates = read_json(Path(args.candidates))
+    screen_id = validate_safe_slug(candidates.get("screen_id"), field_name="screen id")
+    screen = screen_by_id(plan, screen_id)
+    raw_assets = candidates.get("assets")
+    if not isinstance(raw_assets, list):
+        raise PixsemblyError("candidates.assets must be a list")
+    existing_ids = {asset["id"] for asset in screen.get("assets", [])}
+    imported_ids: set[str] = set()
+    normalized_assets = []
+    for raw_asset in raw_assets:
+        asset = normalize_asset(raw_asset, screen=screen, review_round=plan["review_round"])
+        asset_id = asset["id"]
+        if asset_id in existing_ids:
+            raise PixsemblyError(f"duplicate asset id in screen {screen_id}: {asset_id}")
+        if asset_id in imported_ids:
+            raise PixsemblyError(f"duplicate asset id in import file: {asset_id}")
+        imported_ids.add(asset_id)
+        normalized_assets.append(asset)
+    screen["assets"].extend(normalized_assets)
+    validate_plan(plan)
+    ensure_workspace(paths)
+    write_json(paths.assets_plan, plan)
+    paths.assets_review.write_text(render_review_markdown(plan), encoding="utf-8")
+    print(f"wrote {paths.assets_plan}")
+    print(f"wrote {paths.assets_review}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Manage Pixsembly asset-stage plans.")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -276,6 +440,9 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--project-root", default=".")
     init.add_argument("--project-name", required=True)
     init.add_argument("--screen", action="append", required=True, help="screen-id=/path/to/mockup.png")
+    import_candidates = sub.add_parser("import-candidates", help="Import structured asset candidates into an existing assets plan.")
+    import_candidates.add_argument("--project-root", default=".")
+    import_candidates.add_argument("--candidates", required=True)
     return parser
 
 
@@ -285,6 +452,8 @@ def cli_main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "init":
             return command_init(args)
+        if args.command == "import-candidates":
+            return command_import_candidates(args)
         raise PixsemblyError(f"unknown command: {args.command}")
     except PixsemblyError as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
