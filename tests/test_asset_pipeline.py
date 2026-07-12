@@ -713,12 +713,39 @@ class AssetGenerationTests(unittest.TestCase):
 
     def authorize_retry(self, manifest_path: Path, *, asset_id="glass-orb", actor="user", prior=1, budget=1, consumed=0):
         value=json.loads(manifest_path.read_text()); contract=next(r for r in value["outputs"] if r.get("kind")=="background_contract" and r.get("asset_id")==asset_id)
+        failure=next((r for r in value["outputs"] if r.get("kind")=="raw_generation_failure" and r.get("asset_id")==asset_id),None)
+        if failure is None:
+            failure_path=manifest_path.parent/"raw-failures/dashboard"/f"{asset_id}.a{prior}.json"; failure_path.parent.mkdir(parents=True,exist_ok=True); failure_path.write_text(json.dumps({"schema_version":"1.0","screen_id":"dashboard","asset_id":asset_id,"contract_path":contract["path"],"contract_checksum":contract["checksum"],"contract_revision":1,"candidate":"#ff00ff","raw_attempt_count":prior,"failure_code":"provider_failed","raw_checksum":None,"details":"details redacted"}))
+            failure={"kind":"raw_generation_failure","status":"completed","screen_id":"dashboard","asset_id":asset_id,"path":f"assets/raw-failures/dashboard/{asset_id}.a{prior}.json","checksum":self.generator.checksum(failure_path)}; value["outputs"].append(failure)
         root=manifest_path.parent; old=json.loads((root/"background-contracts/dashboard"/f"{asset_id}.r1.json").read_text()); prompt=root/"prompts/dashboard"/f"{asset_id}.r2.md"; prompt.write_text(f"Render {asset_id} on cyan.\n")
         new=json.loads(json.dumps(old)); new.update(revision=2,selected_color="#00ffff",prompt_path=f"assets/prompts/dashboard/{asset_id}.r2.md",prompt_checksum=self.generator.checksum(prompt))
         for candidate in new["candidates"]: candidate["decision"]="selected" if candidate["color"]=="#00ffff" else "rejected"
         next_path=root/"background-contracts/dashboard"/f"{asset_id}.r2.json"; next_path.write_text(json.dumps(new))
-        value["outputs"].append({"kind":"background_retry_authorization","status":"approved","schema_version":"1.0","screen_id":"dashboard","asset_id":asset_id,"mode":value["mode"],"actor":actor,"prior_attempt_count":prior,"prior_contract_checksum":contract["checksum"],"prior_contract_revision":1,"next_candidate":"#00ffff","next_contract_path":f"assets/background-contracts/dashboard/{asset_id}.r2.json","next_contract_checksum":self.generator.checksum(next_path),"next_contract_revision":2,"additional_attempt_budget":budget,"consumed_count":consumed})
+        value["outputs"].append({"kind":"background_retry_authorization","status":"approved","schema_version":"1.0","screen_id":"dashboard","asset_id":asset_id,"mode":value["mode"],"actor":actor,"prior_attempt_count":prior,"prior_contract_checksum":contract["checksum"],"prior_contract_revision":1,"failure_path":failure["path"],"failure_checksum":failure["checksum"],"next_candidate":"#00ffff","next_contract_path":f"assets/background-contracts/dashboard/{asset_id}.r2.json","next_contract_checksum":self.generator.checksum(next_path),"next_contract_revision":2,"additional_attempt_budget":budget,"consumed_count":consumed})
         manifest_path.write_text(json.dumps(value)); return value
+
+    def test_failed_generation_publishes_checksum_bound_closed_failure_artifact(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); manifest=self.write_workspace(root)
+            with mock.patch.object(self.generator,"generate_raw",side_effect=RuntimeError("SECRET details")): self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),1)
+            value=json.loads(manifest.read_text()); record=next(r for r in value["outputs"] if r.get("kind")=="raw_generation_failure"); path=root/".pixsembly"/record["path"]; failure=json.loads(path.read_text())
+            self.assertEqual(record["checksum"],self.generator.checksum(path)); self.assertEqual(set(failure),{"schema_version","screen_id","asset_id","contract_path","contract_checksum","contract_revision","candidate","raw_attempt_count","failure_code","raw_checksum","details"}); self.assertNotIn("SECRET",path.read_text())
+
+    def test_pending_attempt_without_matching_failure_cannot_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); manifest=self.write_workspace(root); value=json.loads(manifest.read_text()); value["outputs"].append({"kind":"asset_raw","status":"pending","state":"generating","screen_id":"dashboard","asset_id":"glass-orb","path":"assets/raw/dashboard/glass-orb.png","attempts":1}); manifest.write_text(json.dumps(value))
+            with mock.patch.object(self.generator,"generate_raw") as call: self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),1)
+            call.assert_not_called()
+
+    def test_generation_lock_serializes_concurrent_runs_to_one_provider_call(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); manifest=self.write_workspace(root); plan_path=root/".pixsembly/assets/assets-plan.json"; plan=json.loads(plan_path.read_text()); plan["screens"][0]["assets"][1]["status"]="rejected"; plan_path.write_text(json.dumps(plan)); value=json.loads(manifest.read_text()); value["outputs"]=[r for r in value["outputs"] if r.get("asset_id")!="hero-backdrop"]; manifest.write_text(json.dumps(value))
+            entered=threading.Event(); release=threading.Event(); results=[]
+            def fake(**kwargs): entered.set(); release.wait(2); return self.png_bytes(),"image/png","p","m"
+            def invoke(): results.append(self.generator.cli_main(["generate-assets","--project-root",str(root)]))
+            with mock.patch.object(self.generator,"generate_raw",side_effect=fake) as call:
+                first=threading.Thread(target=invoke); second=threading.Thread(target=invoke); first.start(); entered.wait(2); second.start(); release.set(); first.join(); second.join()
+            self.assertEqual(call.call_count,1); self.assertEqual(sorted(results),[0,0])
 
     def test_retry_requires_fresh_mode_matching_bounded_authorization(self):
         cases=(("missing",None),("wrong_actor",{"actor":"automation"}),("stale",{"prior":0}),("replayed",{"consumed":1}))
@@ -775,6 +802,37 @@ class AssetGenerationTests(unittest.TestCase):
             opened=[]; original=self.generator.open_assets_fd
             def capture(path): fd=original(path); opened.append(fd); return fd
             with mock.patch.object(self.generator,"open_assets_fd",side_effect=capture): self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),1)
+            with self.assertRaises(OSError): os.fstat(opened[0])
+
+    def test_transaction_setup_failures_close_preopened_destination_descriptors(self):
+        for fault in ("mkdir", "open"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp); self.write_workspace(root); opened=[]
+                real_preopen=self.generator.preopen_destinations; real_mkdir=os.mkdir; real_open=os.open
+                def capture(jobs):
+                    result=real_preopen(jobs); opened.extend(result); return result
+                def fail_mkdir(path,*args,**kwargs):
+                    if fault=="mkdir" and isinstance(path,str) and path.startswith(".raw-assets-txn-"): raise OSError("injected mkdir failure")
+                    return real_mkdir(path,*args,**kwargs)
+                def fail_open(path,*args,**kwargs):
+                    if fault=="open" and isinstance(path,str) and path.startswith(".raw-assets-txn-"): raise OSError("injected open failure")
+                    return real_open(path,*args,**kwargs)
+                with mock.patch.object(self.generator,"preopen_destinations",side_effect=capture), mock.patch.object(self.generator.os,"mkdir",side_effect=fail_mkdir), mock.patch.object(self.generator.os,"open",side_effect=fail_open):
+                    self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),1)
+                self.assertTrue(opened)
+                for descriptor in opened:
+                    with self.assertRaises(OSError): os.fstat(descriptor)
+
+    def test_transaction_write_failure_closes_new_file_descriptor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); self.write_workspace(root); opened=[]; real_open=os.open
+            def capture(path,*args,**kwargs):
+                descriptor=real_open(path,*args,**kwargs)
+                if isinstance(path,str) and path.endswith("--reference.png"): opened.append(descriptor)
+                return descriptor
+            with mock.patch.object(self.generator.os,"open",side_effect=capture), mock.patch.object(self.generator,"write_all",side_effect=OSError("injected write failure")):
+                self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),1)
+            self.assertEqual(len(opened),1)
             with self.assertRaises(OSError): os.fstat(opened[0])
 
     def test_dry_run_reports_only_confirmed_requests_without_writes(self):

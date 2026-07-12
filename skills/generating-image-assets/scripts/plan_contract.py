@@ -32,6 +32,7 @@ CANDIDATE_KEYS = {"color", "minimum_delta_e", "edge_minimum_delta_e", "conflict_
     "score", "decision", "reason"}
 RETRY_AUTHORIZATION_KEYS = {"kind", "status", "schema_version", "screen_id", "asset_id", "mode", "actor",
     "prior_attempt_count", "prior_contract_checksum", "prior_contract_revision", "next_candidate",
+    "failure_path", "failure_checksum",
     "next_contract_path", "next_contract_checksum", "next_contract_revision",
     "additional_attempt_budget", "consumed_count"}
 
@@ -51,6 +52,8 @@ def validate_retry_authorization(value: Any, *, screen_id: str, asset_id: str, m
             or value.get("asset_id") != asset_id or value.get("mode") != mode or value.get("actor") != actor
             or value.get("prior_contract_checksum") != contract_checksum
             or value.get("prior_contract_revision") != contract_revision
+            or value.get("failure_path") != f"assets/raw-failures/{screen_id}/{asset_id}.a{value.get('prior_attempt_count')}.json"
+            or not isinstance(value.get("failure_checksum"), str) or not CHECKSUM.fullmatch(value["failure_checksum"])
             or any(not isinstance(value.get(field), int) or isinstance(value[field], bool) for field in integers)
             or value["prior_attempt_count"] + value["consumed_count"] != prior_attempt_count
             or value.get("next_candidate") not in PALETTE or value.get("next_candidate") == selected_color

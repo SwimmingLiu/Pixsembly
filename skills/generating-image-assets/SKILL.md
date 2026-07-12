@@ -33,7 +33,11 @@ python3 skills/generating-image-assets/scripts/generate_assets.py generate-asset
   --project-root "$PWD" --model gpt-image-2
 ```
 
-A background validation failure stops after that call and publishes no raw record.
+A provider-exhaustion or background-validation failure stops without publishing a
+completed raw asset. It publishes an immutable, checksum-bound
+`raw_generation_failure` record containing only the failed screen/asset contract,
+revision, candidate, cumulative attempt count, failure code, optional raw checksum,
+and redacted details.
 It is never implicit retry authority. Interactive retry requires recorded user approval
 for a new immutable prompt/background-contract revision; automatic retry
 requires an explicit configured budget and next approved candidate. Start a new
@@ -44,7 +48,8 @@ failure is redacted; never paste credentials into arguments or logs.
 Retry authority is a completed manifest output with the exact fields `kind`
 (`background_retry_authorization`), `status` (`approved`), `schema_version`
 (`1.0`), `screen_id`, `asset_id`, `mode`, `actor`, `prior_attempt_count`,
-`prior_contract_checksum`, `prior_contract_revision`, `next_candidate`,
+`prior_contract_checksum`, `prior_contract_revision`, `failure_path`,
+`failure_checksum`, `next_candidate`,
 `next_contract_path`, `next_contract_checksum`, `next_contract_revision`,
 `additional_attempt_budget`, and `consumed_count`. The next revision and candidate
 must differ from the failed contract. The actor is `user` in

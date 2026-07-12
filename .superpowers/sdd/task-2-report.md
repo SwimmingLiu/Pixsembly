@@ -164,3 +164,25 @@ OK
 - Pending retry state binds a stable checksum of the immutable authorization fields. Cumulative attempts must equal initial prior count plus consumed count, allowing a budget of two to split across two invocations and refusing a third.
 - Generator and prompt-producer descriptor writes now use progress-checking write-all loops; a forced three-byte short-write test proves complete persistence.
 - Assets-fd ownership begins immediately in `run` and is released by its outer `finally`; transaction-open failure removes the descriptor-relative directory before propagating. Parse failure proves the assets descriptor is closed.
+
+## Fourth review remediation (2026-07-13)
+
+Focused regression evidence:
+
+```text
+rtk python3 -m unittest tests.test_asset_pipeline.AssetGenerationTests.test_transaction_setup_failures_close_preopened_destination_descriptors tests.test_asset_pipeline.AssetGenerationTests.test_transaction_write_failure_closes_new_file_descriptor tests.test_asset_pipeline.AssetGenerationTests.test_failed_generation_publishes_checksum_bound_closed_failure_artifact tests.test_asset_pipeline.AssetGenerationTests.test_pending_attempt_without_matching_failure_cannot_retry tests.test_asset_pipeline.AssetGenerationTests.test_generation_lock_serializes_concurrent_runs_to_one_provider_call -v
+Ran 5 tests in 0.067s
+OK
+```
+
+- Provider exhaustion and background validation failure now publish a closed-schema, redacted, immutable `raw_generation_failure` artifact and checksum-bound manifest output. Retry authority must name that exact attempt artifact and checksum; an arbitrary pending attempt cannot authorize provider work.
+- A descriptor-relative, `O_NOFOLLOW`, `flock`-protected assets lock serializes manifest inspection through generation. Two concurrent budget-one invocations make exactly one provider call.
+- Transaction directory creation/open failures close all preopened destination descriptors. Every descriptor-backed transaction write now closes in `finally`, including injected write failure.
+
+Final covering evidence after correcting split-budget validation to retain the initial immutable failure binding:
+
+```text
+rtk python3 -m unittest tests.test_asset_pipeline tests.test_image_providers tests.test_end_to_end tests.test_contracts tests.test_skill_layout
+Ran 142 tests in 4.091s
+OK
+```

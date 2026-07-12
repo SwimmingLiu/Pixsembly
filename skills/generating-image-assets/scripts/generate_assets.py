@@ -15,6 +15,7 @@ import io
 import stat
 import secrets
 import contextvars
+import fcntl
 from pathlib import Path
 from typing import Any
 from PIL import Image
@@ -110,6 +111,23 @@ def read_at(directory_fd: int, name: str) -> bytes:
     finally: os.close(fd)
 
 
+def publish_failure(assets_fd: int, manifest: dict[str, Any], job: dict[str, Any]) -> None:
+    current=os.dup(assets_fd)
+    try:
+        for component in ("raw-failures",job["screen_id"]):
+            try: os.mkdir(component,0o700,dir_fd=current)
+            except FileExistsError: pass
+            next_fd=os.open(component,os.O_RDONLY|os.O_DIRECTORY|getattr(os,"O_NOFOLLOW",0),dir_fd=current); os.close(current); current=next_fd
+        attempt=job.get("attempts",0); name=f"{job['asset_id']}.a{attempt}.json"
+        relative=f"assets/raw-failures/{job['screen_id']}/{name}"
+        value={"schema_version":"1.0","screen_id":job["screen_id"],"asset_id":job["asset_id"],"contract_path":job["contract_path"].relative_to(job["root"] / ".pixsembly").as_posix(),"contract_checksum":job["contract_checksum"],"contract_revision":job["contract"]["revision"],"candidate":job["contract"]["selected_color"],"raw_attempt_count":attempt,"failure_code":job.get("failure_code","provider_exhausted"),"raw_checksum":job.get("raw_checksum"),"details":"details redacted"}
+        content=(json.dumps(value,sort_keys=True,separators=(",",":"))+"\n").encode(); fd=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o400,dir_fd=current)
+        try: write_all(fd,content); os.fsync(fd)
+        finally: os.close(fd)
+        manifest["outputs"].append({"kind":"raw_generation_failure","status":"completed","screen_id":job["screen_id"],"asset_id":job["asset_id"],"path":relative,"checksum":checksum_bytes(content)})
+    finally: os.close(current)
+
+
 def read_object_bytes(content: bytes, name: str) -> dict[str, Any]:
     try: value = json.loads(content.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc: raise GenerationError(f"unable to read required JSON: {name}") from exc
@@ -168,6 +186,12 @@ def retry_state(manifest: dict[str, Any], job: dict[str, Any]) -> tuple[int, dic
     record = records[0]
     try: _PLAN_CONTRACT.validate_retry_authorization(record,screen_id=job["screen_id"],asset_id=job["asset_id"],mode=manifest["mode"],prior_attempt_count=prior,contract_checksum=job["contract_checksum"],contract_revision=job["contract"]["revision"],selected_color=job["contract"]["selected_color"])
     except _PLAN_CONTRACT.AssetPromptError as exc: raise GenerationError(f"{job['asset_id']}: {exc}") from None
+    failure_bytes=nofollow_read(job["root"],".pixsembly/"+record["failure_path"])
+    if checksum_bytes(failure_bytes) != record["failure_checksum"]: raise GenerationError(f"{job['asset_id']}: failure artifact checksum mismatch")
+    failure=read_object_bytes(failure_bytes,"raw generation failure"); failure_keys={"schema_version","screen_id","asset_id","contract_path","contract_checksum","contract_revision","candidate","raw_attempt_count","failure_code","raw_checksum","details"}
+    failed_contract_path=job["contract_path"].relative_to(job["root"] / ".pixsembly").as_posix()
+    raw_failure_checksum=failure.get("raw_checksum")
+    if (set(failure)!=failure_keys or failure.get("schema_version")!="1.0" or failure.get("screen_id")!=job["screen_id"] or failure.get("asset_id")!=job["asset_id"] or failure.get("contract_path")!=failed_contract_path or failure.get("contract_checksum")!=job["contract_checksum"] or failure.get("contract_revision")!=job["contract"]["revision"] or failure.get("candidate")!=job["contract"]["selected_color"] or failure.get("raw_attempt_count")!=record["prior_attempt_count"] or not isinstance(failure.get("failure_code"),str) or not failure["failure_code"] or (raw_failure_checksum is not None and (not isinstance(raw_failure_checksum,str) or not raw_failure_checksum.startswith("sha256:") or len(raw_failure_checksum)!=71)) or failure.get("details")!="details redacted"): raise GenerationError(f"{job['asset_id']}: failure artifact binding mismatch")
     immutable_auth=dict(record); immutable_auth["consumed_count"]=0
     authorization_checksum="sha256:"+hashlib.sha256(json.dumps(immutable_auth,sort_keys=True,separators=(",",":")).encode()).hexdigest()
     if record["consumed_count"] and not any(item.get("retry_authorization_checksum")==authorization_checksum and item.get("attempts")==prior for item in raw):
@@ -356,17 +380,25 @@ def _run_open(args: argparse.Namespace, root: Path, assets_fd: int) -> int:
         return 0
     destination_fds = preopen_destinations(jobs)
     original_manifest = json.loads(json.dumps(manifest))
-    txn_name=f".raw-assets-txn-{secrets.token_hex(8)}"; os.mkdir(txn_name,0o700,dir_fd=assets_fd)
+    txn_name=f".raw-assets-txn-{secrets.token_hex(8)}"
+    try: os.mkdir(txn_name,0o700,dir_fd=assets_fd)
+    except Exception:
+        for fd in destination_fds: os.close(fd)
+        raise
     try: txn_fd=os.open(txn_name,os.O_RDONLY|os.O_DIRECTORY|getattr(os,"O_NOFOLLOW",0),dir_fd=assets_fd)
     except Exception:
-        os.rmdir(txn_name,dir_fd=assets_fd); raise
+        os.rmdir(txn_name,dir_fd=assets_fd)
+        for fd in destination_fds: os.close(fd)
+        raise
     cleanup_names=[]; held_input_fds=[]
     staged = []
     try:
         for job in jobs:
             prior_attempts, authorization = retry_state(manifest, job)
             reference_name=f"{job['screen_id']}--{job['asset_id']}--reference.png"; cleanup_names.append(reference_name)
-            fd=os.open(reference_name,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o400,dir_fd=txn_fd); write_all(fd,job["reference_bytes"]); os.close(fd)
+            fd=os.open(reference_name,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o400,dir_fd=txn_fd)
+            try: write_all(fd,job["reference_bytes"])
+            finally: os.close(fd)
             reference_fd=os.open(reference_name,os.O_RDONLY|getattr(os,"O_NOFOLLOW",0),dir_fd=txn_fd); held_input_fds.append(reference_fd)
             job["reference_snapshot"] = Path(f"/dev/fd/{reference_fd}")
             manifest["outputs"] = [item for item in manifest["outputs"] if not (item.get("kind") == "asset_raw" and item.get("screen_id") == job["screen_id"] and item.get("asset_id") == job["asset_id"] and item.get("status") != "completed")]
@@ -390,9 +422,12 @@ def _run_open(args: argparse.Namespace, root: Path, assets_fd: int) -> int:
                 except Exception:
                     last_error = "provider request failed (details redacted)"
             else:
+                job["failure_code"]="provider_exhausted"
                 raise GenerationError(f"{job['asset_id']}: {last_error}")
             image_name=f"{job['screen_id']}--{job['asset_id']}.png"; cleanup_names.append(image_name)
-            fd=os.open(image_name,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600,dir_fd=txn_fd); write_all(fd,image); os.close(fd)
+            fd=os.open(image_name,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600,dir_fd=txn_fd)
+            try: write_all(fd,image)
+            finally: os.close(fd)
             try:
                 with Image.open(io.BytesIO(image)) as raw_image:
                     raw_image.load()
@@ -400,6 +435,7 @@ def _run_open(args: argparse.Namespace, root: Path, assets_fd: int) -> int:
             except Exception:
                 raise GenerationError(f"{job['asset_id']}: raw image validation failed") from None
             raw_checksum = checksum_bytes(image)
+            job["raw_checksum"]=raw_checksum
             validation.update({"raw_checksum": raw_checksum, "prompt_checksum": job["prompt_checksum"],
                                "contract_checksum": job["contract_checksum"]})
             if validation["status"] != "passed":
@@ -413,7 +449,9 @@ def _run_open(args: argparse.Namespace, root: Path, assets_fd: int) -> int:
                 "background_contract_checksum": job["contract_checksum"], "background_validation": validation,
                 "output_path": job["output_rel"], "output_checksum": raw_checksum}
             meta_name=image_name+".json"; cleanup_names.append(meta_name); meta_bytes=(json.dumps(metadata_value,indent=2)+"\n").encode()
-            fd=os.open(meta_name,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600,dir_fd=txn_fd); write_all(fd,meta_bytes); os.close(fd)
+            fd=os.open(meta_name,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600,dir_fd=txn_fd)
+            try: write_all(fd,meta_bytes)
+            finally: os.close(fd)
             staged.append((job, image_name, meta_name, metadata_value))
         promoted: list[tuple[int, str]] = []
         old_manifest = read_at(assets_fd,"manifest.json")
@@ -442,6 +480,8 @@ def _run_open(args: argparse.Namespace, root: Path, assets_fd: int) -> int:
         asset_id = text.split(":", 1)[0] if ":" in text else "batch"
         current_job = next((job for job in jobs if job.get("attempts") and job["asset_id"] == asset_id), None)
         actual_attempts = current_job.get("attempts", 0) if current_job else max((job.get("attempts", 0) for job in jobs), default=0)
+        if current_job is not None and current_job.get("failure_code") in {"provider_exhausted","background_not_uniform","key_color_absent","subject_color_conflict","ambiguous_boundary"}:
+            publish_failure(assets_fd,manifest,current_job)
         manifest["errors"].append({"stage": "generation", "asset_id": asset_id, "state": "failed",
                                    "attempts": actual_attempts, "failure_code": next((job.get("failure_code") for job in jobs if job.get("failure_code")), "generation_failed"),
                                    "message": "asset generation failed (details redacted)"})
@@ -467,8 +507,13 @@ def _run_open(args: argparse.Namespace, root: Path, assets_fd: int) -> int:
 def run(args: argparse.Namespace) -> int:
     root=Path(args.project_root).expanduser().resolve()
     assets_fd=open_assets_fd(root); token=_ASSETS_FD.set(assets_fd)
-    try: return _run_open(args,root,assets_fd)
+    lock_fd=None
+    try:
+        lock_fd=os.open(".generation.lock",os.O_RDWR|os.O_CREAT|getattr(os,"O_NOFOLLOW",0),0o600,dir_fd=assets_fd)
+        fcntl.flock(lock_fd,fcntl.LOCK_EX)
+        return _run_open(args,root,assets_fd)
     finally:
+        if lock_fd is not None: os.close(lock_fd)
         _ASSETS_FD.reset(token); os.close(assets_fd)
 
 
