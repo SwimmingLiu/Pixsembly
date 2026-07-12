@@ -1,4 +1,5 @@
 import importlib.util
+import hashlib
 import json
 import subprocess
 import sys
@@ -47,6 +48,40 @@ def write_manifest(root, value):
     return path
 
 
+def _manifest_path(root, stage):
+    return root / ".pixsembly" / stage / "manifest.json"
+
+
+def output(kind, path=None, status="completed", **extra):
+    return {
+        "kind": kind,
+        "status": status,
+        "path": path or f".pixsembly/artifacts/{kind}.json",
+        **extra,
+    }
+
+
+def completed_pipeline(root, *, through):
+    """Write broad manifests with typed outputs through the named kind."""
+    ordered = [
+        ("design", "design_prompt"),
+        ("design", "ui_mockup"),
+        ("assets", "asset_plan"),
+        ("assets", "asset_prompt"),
+        ("assets", "raw_asset"),
+        ("assets", "prepared_asset"),
+        ("ui-ir", "ui_ir"),
+        ("ui-ir", "ui_ir_validation"),
+        ("frontend", "frontend_source"),
+    ]
+    by_stage = {}
+    for stage, kind in ordered:
+        by_stage.setdefault(stage, []).append(output(kind))
+        write_manifest(root, manifest(stage, outputs=list(by_stage[stage])))
+        if kind == through:
+            return
+
+
 class OrchestratorTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -57,17 +92,95 @@ class OrchestratorTests(unittest.TestCase):
             action = self.state.next_action(Path(directory))
         self.assertEqual(action, {"action": "run_specialist", "skill": "writing-design-prompts"})
 
+    def test_every_typed_output_transition_routes_one_ordered_specialist(self):
+        cases = [
+            (None, "writing-design-prompts"),
+            ("design_prompt", "generating-ui-mockups"),
+            ("asset_plan", "writing-asset-prompts"),
+            ("asset_prompt", "generating-image-assets"),
+            ("raw_asset", "preparing-transparent-assets"),
+            ("prepared_asset", "extracting-ui-ir"),
+            ("ui_ir", "validating-ui-ir"),
+            ("ui_ir_validation", "generating-frontend"),
+            ("frontend_source", "verifying-visual-fidelity"),
+        ]
+        for through, expected in cases:
+            with self.subTest(through=through):
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    if through is not None:
+                        completed_pipeline(root, through=through)
+                        if through == "ui_mockup":
+                            self.fail("approval gate fixture must be explicit")
+                    action = self.state.next_action(root)
+                self.assertEqual(action, {"action": "run_specialist", "skill": expected})
+
+    def test_completed_mockup_routes_to_asset_plan_only_after_approval(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            completed_pipeline(root, through="ui_mockup")
+            action = self.state.next_action(root)
+        self.assertEqual(action, {"action": "run_specialist", "skill": "planning-image-assets"})
+
+    def test_asset_plan_gate_then_user_approval_routes_to_asset_prompts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            completed_pipeline(root, through="asset_plan")
+            assets_path = _manifest_path(root, "assets")
+            assets = json.loads(assets_path.read_text())
+            assets["status"] = "awaiting_approval"
+            assets["approval"] = {"required": True, "status": "pending", "approved_by": None}
+            write_manifest(root, assets)
+            self.assertEqual(
+                self.state.next_action(root),
+                {"action": "request_asset_plan_approval", "stage": "assets"},
+            )
+            self.state.approve_stage(root, "assets", "user")
+            action = self.state.next_action(root)
+        self.assertEqual(action, {"action": "run_specialist", "skill": "writing-asset-prompts"})
+
+    def test_failed_or_stale_typed_output_reruns_its_owner(self):
+        cases = [
+            ("design", "design_prompt", "writing-design-prompts"),
+            ("design", "ui_mockup", "generating-ui-mockups"),
+            ("assets", "asset_plan", "planning-image-assets"),
+            ("assets", "asset_prompt", "writing-asset-prompts"),
+            ("assets", "raw_asset", "generating-image-assets"),
+            ("assets", "prepared_asset", "preparing-transparent-assets"),
+            ("ui-ir", "ui_ir", "extracting-ui-ir"),
+            ("ui-ir", "ui_ir_validation", "validating-ui-ir"),
+            ("frontend", "frontend_source", "generating-frontend"),
+        ]
+        ordered_kinds = [
+            "design_prompt", "ui_mockup", "asset_plan", "asset_prompt", "raw_asset",
+            "prepared_asset", "ui_ir", "ui_ir_validation", "frontend_source",
+        ]
+        for stage, kind, expected in cases:
+            for bad_status in ("failed", "stale"):
+                with self.subTest(kind=kind, status=bad_status):
+                    with tempfile.TemporaryDirectory() as directory:
+                        root = Path(directory)
+                        index = ordered_kinds.index(kind)
+                        if index:
+                            completed_pipeline(root, through=ordered_kinds[index - 1])
+                        current = json.loads(_manifest_path(root, stage).read_text()) if _manifest_path(root, stage).exists() else manifest(stage)
+                        current["outputs"] = [item for item in current["outputs"] if item["kind"] != kind]
+                        current["outputs"].append(output(kind, status=bad_status))
+                        write_manifest(root, current)
+                        action = self.state.next_action(root)
+                    self.assertEqual(action, {"action": "run_specialist", "skill": expected})
+
     def test_pending_mockups_route_to_approval_request(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            write_manifest(root, manifest("design", "awaiting_approval", approval_required=True))
+            write_manifest(root, manifest("design", "awaiting_approval", approval_required=True, outputs=[output("design_prompt"), output("ui_mockup")]))
             action = self.state.next_action(root)
         self.assertEqual(action, {"action": "request_mockup_approval", "stage": "design"})
 
     def test_explicit_user_approval_records_user_provenance(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            path = write_manifest(root, manifest("design", "awaiting_approval", approval_required=True))
+            path = write_manifest(root, manifest("design", "awaiting_approval", approval_required=True, outputs=[output("design_prompt"), output("ui_mockup")]))
             self.state.approve_stage(root, "design", "user")
             updated = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(updated["approval"], {"required": True, "status": "approved", "approved_by": "user"})
@@ -77,7 +190,7 @@ class OrchestratorTests(unittest.TestCase):
     def test_automatic_command_records_automation_provenance(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            path = write_manifest(root, manifest("design", "awaiting_approval", approval_required=True))
+            path = write_manifest(root, manifest("design", "awaiting_approval", approval_required=True, outputs=[output("design_prompt"), output("ui_mockup")]))
             result = subprocess.run(
                 [sys.executable, str(STATE_PATH), "automatic", str(root)],
                 check=True,
@@ -87,12 +200,12 @@ class OrchestratorTests(unittest.TestCase):
             updated = json.loads(path.read_text(encoding="utf-8"))
         self.assertEqual(updated["mode"], "automatic")
         self.assertEqual(updated["approval"], {"required": True, "status": "approved", "approved_by": "automation"})
-        self.assertEqual(json.loads(result.stdout)["approved_by"], "automation")
+        self.assertEqual(json.loads(result.stdout), {"action": "approval_recorded", "stage": "design", "approved_by": "automation"})
 
     def test_stale_assets_route_to_asset_planning(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            write_manifest(root, manifest("design"))
+            completed_pipeline(root, through="ui_mockup")
             write_manifest(root, manifest("assets", "stale"))
             action = self.state.next_action(root)
         self.assertEqual(action, {"action": "run_specialist", "skill": "planning-image-assets"})
@@ -100,14 +213,17 @@ class OrchestratorTests(unittest.TestCase):
     def test_failed_verification_routes_corrections_to_frontend(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            for stage in ("design", "assets", "ui-ir", "frontend"):
-                write_manifest(root, manifest(stage))
+            completed_pipeline(root, through="frontend_source")
+            correction = root / ".pixsembly/verification/runs/3/corrections.json"
+            correction.parent.mkdir(parents=True)
+            correction.write_text('{"schema_version":"1.0"}', encoding="utf-8")
+            digest = "sha256:" + hashlib.sha256(correction.read_bytes()).hexdigest()
             write_manifest(
                 root,
                 manifest(
                     "verification",
                     "failed",
-                    outputs=[{"path": ".pixsembly/verification/runs/3/corrections.json", "sha256": "sha256:abc"}],
+                    outputs=[output("visual_corrections", ".pixsembly/verification/runs/3/corrections.json", schema_version="1.0", sha256=digest)],
                 ),
             )
             action = self.state.next_action(root)
@@ -119,6 +235,26 @@ class OrchestratorTests(unittest.TestCase):
                 "correction_file": ".pixsembly/verification/runs/3/corrections.json",
             },
         )
+
+    def test_correction_routing_rejects_untyped_unsafe_or_bad_checksum_outputs(self):
+        invalid_outputs = [
+            {"path": ".pixsembly/verification/runs/3/corrections.json", "schema_version": "1.0"},
+            output("visual_corrections", "../../user-code.js", schema_version="1.0"),
+            output("visual_corrections", ".pixsembly/verification/other/corrections.json", schema_version="1.0"),
+            output("visual_corrections", ".pixsembly/verification/runs/3/corrections.json", schema_version="2.0"),
+            output("visual_corrections", ".pixsembly/verification/runs/3/corrections.json", schema_version="1.0", sha256="sha256:bad"),
+        ]
+        for invalid in invalid_outputs:
+            with self.subTest(output=invalid):
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    completed_pipeline(root, through="frontend_source")
+                    correction = root / ".pixsembly/verification/runs/3/corrections.json"
+                    correction.parent.mkdir(parents=True, exist_ok=True)
+                    correction.write_text("{}", encoding="utf-8")
+                    write_manifest(root, manifest("verification", "failed", outputs=[invalid]))
+                    action = self.state.next_action(root)
+                self.assertEqual(action, {"action": "run_specialist", "skill": "verifying-visual-fidelity"})
 
 
 if __name__ == "__main__":

@@ -11,27 +11,29 @@ Treat `.pixsembly/` manifests as the only workflow memory. Run `scripts/pixsembl
 
 ## Ordered stages
 
-| Order | Persisted stage | Specialist action |
+| Order | Output `kind` | Specialist action |
 |---:|---|---|
-| 1 | design prompts | `writing-design-prompts` |
-| 2 | UI mockups | `generating-ui-mockups` |
+| 1 | `design_prompt` | `writing-design-prompts` |
+| 2 | `ui_mockup` | `generating-ui-mockups` |
 | gate | mockup approval | user approval or recorded automation approval |
-| 3 | asset plan | `planning-image-assets` |
+| 3 | `asset_plan` | `planning-image-assets` |
 | gate | asset-plan approval | user approval or recorded automation approval |
-| 4 | asset prompts | `writing-asset-prompts` |
-| 5 | raw assets | `generating-image-assets` |
-| 6 | prepared assets | `preparing-transparent-assets` |
-| 7 | UI IR | `extracting-ui-ir` |
-| 8 | IR validation | `validating-ui-ir` |
-| 9 | frontend | `generating-frontend` |
-| 10 | visual verification | `verifying-visual-fidelity` |
+| 4 | `asset_prompt` | `writing-asset-prompts` |
+| 5 | `raw_asset` | `generating-image-assets` |
+| 6 | `prepared_asset` | `preparing-transparent-assets` |
+| 7 | `ui_ir` | `extracting-ui-ir` |
+| 8 | `ui_ir_validation` | `validating-ui-ir` |
+| 9 | `frontend_source` | `generating-frontend` |
+| 10 | verification report | `verifying-visual-fidelity` |
 
 Failed verification routes its persisted correction file back to `generating-frontend`.
 
 ## Rules
 
-- At `request_mockup_approval` or `request_asset_plan_approval`, stop at that gate. Interactive mode requires explicit user approval. If the user explicitly chose automatic mode, use `automatic`; it must record `approved_by: automation`, never `user`.
+- At `request_mockup_approval` or `request_asset_plan_approval`, stop at that gate. Interactive mode requires explicit user approval. If the user explicitly chose automatic mode, use `automatic`; it records `approved_by: automation`, never `user`, and returns approval-only/load-none. Run a separate `next` command afterward.
+- A typed output is reusable only when its latest record has the expected `kind` and `status: completed`. Failed, stale, or missing output records route to that output's owning specialist.
 - Load exactly one next specialist skill named by the state command. Approval requests and completion load none. Do not load sibling specialists speculatively.
 - For arbitrary-stage entry, require that stage's versioned inputs, create or validate its manifest, run only its owner, and mark affected downstream manifests stale. Do not fabricate missing prerequisites.
 - Resume from the earliest incomplete or stale manifest. Preserve artifacts and failure history.
 - Automatic mode still stops for missing inputs, destructive overwrite, unresolved ambiguity, unsafe transparency, or repeated failure.
+- Accept `visual_corrections` only at schema version `1.0`, beneath `.pixsembly/verification/runs/`, with a matching checksum when one is recorded.

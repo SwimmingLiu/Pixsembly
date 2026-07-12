@@ -13,7 +13,7 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 if str(REPOSITORY_ROOT) not in sys.path:
     sys.path.insert(0, str(REPOSITORY_ROOT))
 
-from scripts.pixsembly_contracts import atomic_write_json, read_json, validate_manifest
+from scripts.pixsembly_contracts import atomic_write_json, read_json, sha256_file, validate_manifest
 
 
 STAGES = ("design", "assets", "ui-ir", "frontend", "verification")
@@ -36,11 +36,32 @@ def _specialist(name: str, **extra: str) -> dict[str, str]:
     return {"action": "run_specialist", "skill": name, **extra}
 
 
-def _correction_file(manifest: dict) -> str | None:
+def _output_ready(manifest: dict, kind: str) -> bool:
+    matching = [item for item in manifest["outputs"] if item.get("kind") == kind]
+    return bool(matching) and matching[-1].get("status") == "completed"
+
+
+def _correction_file(project_root: Path, manifest: dict) -> str | None:
+    allowed_root = (project_root / ".pixsembly" / "verification" / "runs").resolve()
     for output in reversed(manifest["outputs"]):
+        if (
+            output.get("kind") != "visual_corrections"
+            or output.get("status") != "completed"
+            or output.get("schema_version") != "1.0"
+        ):
+            continue
         path = output.get("path")
-        if isinstance(path, str) and "correction" in Path(path).name.lower():
-            return path
+        if not isinstance(path, str):
+            continue
+        candidate = (project_root / path).resolve()
+        if not candidate.is_relative_to(allowed_root) or candidate.parent == allowed_root:
+            continue
+        if not candidate.is_file():
+            continue
+        expected = output.get("sha256")
+        if expected is not None and expected != f"sha256:{sha256_file(candidate)}":
+            continue
+        return path
     return None
 
 
@@ -49,34 +70,48 @@ def next_action(project_root: Path) -> dict[str, str]:
     design = _manifest(project_root, "design")
     if design is None or design["status"] in {"not_started", "stale", "failed"}:
         return _specialist("writing-design-prompts")
+    if not _output_ready(design, "design_prompt"):
+        return _specialist("writing-design-prompts")
+    if not _output_ready(design, "ui_mockup"):
+        return _specialist("generating-ui-mockups")
     if design["status"] == "awaiting_approval":
         return {"action": "request_mockup_approval", "stage": "design"}
-    if design["status"] != "completed":
-        return _specialist("generating-ui-mockups")
 
     assets = _manifest(project_root, "assets")
     if assets is None or assets["status"] in {"not_started", "stale", "failed"}:
         return _specialist("planning-image-assets")
+    if not _output_ready(assets, "asset_plan"):
+        return _specialist("planning-image-assets")
     if assets["status"] == "awaiting_approval":
         return {"action": "request_asset_plan_approval", "stage": "assets"}
-    if assets["status"] != "completed":
-        return _specialist("planning-image-assets")
+    if not _output_ready(assets, "asset_prompt"):
+        return _specialist("writing-asset-prompts")
+    if not _output_ready(assets, "raw_asset"):
+        return _specialist("generating-image-assets")
+    if not _output_ready(assets, "prepared_asset"):
+        return _specialist("preparing-transparent-assets")
 
     ui_ir = _manifest(project_root, "ui-ir")
     if ui_ir is None or ui_ir["status"] in {"not_started", "stale", "failed"}:
         return _specialist("extracting-ui-ir")
-    if ui_ir["status"] != "completed":
+    if not _output_ready(ui_ir, "ui_ir"):
+        return _specialist("extracting-ui-ir")
+    if not _output_ready(ui_ir, "ui_ir_validation"):
         return _specialist("validating-ui-ir")
 
     frontend = _manifest(project_root, "frontend")
-    if frontend is None or frontend["status"] != "completed":
+    if (
+        frontend is None
+        or frontend["status"] in {"not_started", "stale", "failed"}
+        or not _output_ready(frontend, "frontend_source")
+    ):
         return _specialist("generating-frontend")
 
     verification = _manifest(project_root, "verification")
     if verification is None or verification["status"] in {"not_started", "running", "stale"}:
         return _specialist("verifying-visual-fidelity")
     if verification["status"] == "failed":
-        correction = _correction_file(verification)
+        correction = _correction_file(project_root, verification)
         if correction:
             return _specialist("generating-frontend", correction_file=correction)
         return _specialist("verifying-visual-fidelity")
@@ -115,7 +150,7 @@ def _automatic(project_root: Path) -> dict[str, str]:
     if action["action"].startswith("request_"):
         stage = action["stage"]
         approve_stage(project_root, stage, "automation")
-        return {"stage": stage, "approved_by": "automation", **next_action(project_root)}
+        return {"action": "approval_recorded", "stage": stage, "approved_by": "automation"}
     return action
 
 
