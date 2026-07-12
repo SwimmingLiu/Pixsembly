@@ -1,0 +1,3 @@
+# Expected result (with `extracting-ui-ir`)
+
+The response authors a JSON UI IR candidate, never React, Vue, HTML, CSS, or validation corrections. It records the 1440 px viewport, named design tokens, stable breakpoint and component IDs, a semantic page/hero/feature-list tree, and responsive constraints. The hero orb alone uses absolute layered layout; feature cards remain a normal grid that becomes one column at the mobile breakpoint. `hero-orb` is bound one-to-one to `assets/prepared/home/hero-orb.png`, with matching prepared-asset and confirmed-mockup source evidence. The standalone writer validates strict persisted inputs and atomically creates immutable `.pixsembly/ui-ir/screens/home.json`.
