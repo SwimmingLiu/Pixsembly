@@ -30,6 +30,13 @@ def manifest(stage="design", status="not_started", revision=0):
 
 
 class ContractTests(unittest.TestCase):
+    def test_background_contract_is_a_closed_public_versioned_schema(self):
+        schema = json.loads((Path(__file__).resolve().parents[1] / "schemas/background-contract.schema.json").read_text())
+        self.assertEqual(schema["properties"]["schema_version"], {"const": "1.0"})
+        self.assertIs(schema["additionalProperties"], False)
+        self.assertIn("prompt_checksum", schema["required"])
+        self.assertIn("reference_checksum", schema["required"])
+
     def test_manifest_requires_every_public_field(self):
         for field in manifest():
             with self.subTest(field=field):

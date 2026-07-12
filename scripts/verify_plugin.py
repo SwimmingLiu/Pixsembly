@@ -162,7 +162,7 @@ def verify() -> None:
         require(manifest.get("skills") == "./skills/", f"manifest must publish canonical ./skills/: {manifest_path.relative_to(ROOT)}")
         require((manifest_path.parent.parent / manifest["skills"]).resolve() == skill_root.resolve(), f"manifest skill path does not resolve to canonical source: {manifest_path.relative_to(ROOT)}")
 
-    for schema_name in ("manifest", "design-brief", "assets-plan", "ui-ir"):
+    for schema_name in ("manifest", "design-brief", "assets-plan", "ui-ir", "background-contract"):
         schema_path = ROOT / "schemas" / f"{schema_name}.schema.json"
         require(schema_path.is_file(), f"missing public schema: {schema_path.relative_to(ROOT)}")
         schema = json.loads(schema_path.read_text(encoding="utf-8"))

@@ -1,67 +1,49 @@
-# Task 4 report: generating-ui-mockups
+# Task 4 Report
 
 ## Result
 
-- Added the self-contained `generating-ui-mockups` skill and migrated all provider/runtime code into its own `scripts/` directory.
-- Added serial `generate-set` orchestration. Screens run in declared order and, by default, each completed image is appended to the next screen's references.
-- Persisted revisioned images, adjacent generation metadata, checksums, and design manifest output records under `.pixsembly/`.
-- Preserved model aliases, automatic Right Code routing from `OPENAI_SUB_*`, reference handling, provider metadata, and secret redaction.
+Integrated the Task 1-3 background contract, raw validation, failure, and retry artifacts into the existing eleven-skill orchestrator and public installation surface. No public skill was added, removed, or merged.
 
-## TDD evidence
+## RED evidence
 
-RED command:
+Command:
 
-```text
-rtk python3 -m unittest tests.test_image_providers tests.test_mockup_generation -v
-```
+`rtk python3 -m unittest tests.test_orchestrator tests.test_contracts -v`
 
-Observed failure: canonical `skills/generating-ui-mockups/scripts/image_providers.py` and `generate_image.py` did not exist; all focused tests errored on those missing files.
+Observed six expected failures: missing/stale background contracts incorrectly routed to generation, invalid raw validation incorrectly routed to preparation, automatic retry authority was ignored, arbitrary unbound raw entry was accepted, and contract checksum drift did not stale downstream state.
 
-GREEN focused command:
+Documentation RED:
 
-```text
-rtk python3 -m unittest tests.test_image_providers tests.test_mockup_generation tests.test_skill_layout -v
-Ran 19 tests ... OK
-```
+`rtk python3 -m unittest tests.test_contracts tests.test_skill_layout -v`
 
-Full command:
+Observed the expected installation-surface failure because the background-contract path and raw-validation contract were undocumented.
 
-```text
-rtk python3 -m unittest discover -s tests
-Ran 121 tests ... OK
-```
+## GREEN evidence
 
-## Behavior evidence
+- `rtk python3 scripts/verify_plugin.py` -> `Pixsembly plugin verified: 11 skills`
+- `rtk python3 -m unittest tests.test_orchestrator tests.test_contracts tests.test_skill_layout -v` -> 40 tests passed
+- `rtk python3 -m unittest discover -s tests -v` -> completed with exit status 0
+- `rtk git diff --check` -> no whitespace errors
 
-The exact fresh-context baseline and with-skill responses are recorded verbatim in `tests/skill_behavior/generating-ui-mockups/`. The baseline used an ephemeral `/tmp/shared-style.md` and non-Pixsembly output paths. With the skill, the response used the canonical `generate-set` command, explicitly serialized dashboard before settings, carried dashboard forward as the visual reference, and named both metadata files plus `.pixsembly/design/manifest.json` as the durable handoff.
+## Public behavior
+
+- Missing or checksum-stale transparent background contracts route to `writing-asset-prompts`.
+- Passed raw validation must bind the current raw, prompt, and contract checksums before preparation.
+- Failed raw validation or a completed raw-generation failure never reaches destructive preparation.
+- Interactive failure returns `request_background_retry_approval`.
+- Automatic retry routes to generation only for an exact, mode/actor-matching, positive unspent authorization record.
+- Contract checksum drift stales contract/raw/prepared records and propagates through UI IR, frontend, and verification.
+- Arbitrary raw entry without the contract/metadata checksum chain returns a closed invalid state or routes to the missing contract owner.
 
 ## Self-review
 
-- Confirmed the canonical provider module does not import any sibling skill.
-- Confirmed exceptions redact configured API key and base URL values before crossing the CLI boundary.
-- Confirmed metadata retains provider, display/provider model, call style, base URL, prompt checksum, references, size, and output path.
-- Confirmed existing provider aliases and adapters were retained during migration.
+- Kept runtime isolation: the orchestrator imports no sibling skill script.
+- Preserved the exact eleven-skill public layout and added the existing background schema to verifier coverage.
+- Used confined `.pixsembly` artifact resolution and checksum verification before reuse.
+- Retry authorization rejects additional/missing fields, unsafe relative paths, malformed checksums, wrong actor/mode, non-integer counters, and exhausted budgets.
+- Corrected an integration mismatch found during review: Task 2 failure state contains a failure artifact but no raw record, so failure-only resume now enters the approval policy instead of looking like an initial generation.
 
-## Concerns
+## Risks
 
-None.
-
-## Findings remediation
-
-Follow-up TDD added five regression boundaries:
-
-- A real subprocess provider failure verifies stderr contains neither traceback, chained cause, API key, nor configured base URL; the CLI emits only a redacted error.
-- A conflict on any planned image or adjacent metadata file aborts the complete set before the first provider call, leaving prior artifacts and the manifest untouched.
-- A path already recorded in the design manifest is also an immutable conflict, even if its artifact is missing.
-- Unsafe and duplicate screen IDs are rejected before prompt/output path resolution.
-- `generate-set` loads `.env` and `.env.local` from `--project-root` before deriving model/provider defaults, allowing project-local `OPENAI_SUB_*` values to select Right Code without printing them.
-
-Fresh verification after remediation:
-
-```text
-rtk python3 -m unittest tests.test_image_providers tests.test_mockup_generation tests.test_skill_layout -v
-Ran 24 tests ... OK
-
-rtk python3 -m unittest discover -s tests
-Ran 126 tests ... OK
-```
+- The orchestrator validates the routing-relevant closed retry record and checksum chain; specialist consumers remain authoritative for full background-contract numerical semantics and failure-evidence contents.
+- Multi-transparent-asset orchestration still selects the latest failed asset for a single next action, consistent with the orchestrator's one-action contract; later assets are reevaluated on the next invocation.

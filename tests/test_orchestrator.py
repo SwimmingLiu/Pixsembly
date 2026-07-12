@@ -61,6 +61,54 @@ def output(kind, path=None, status="completed", **extra):
     }
 
 
+def write_artifact(root, relative, contents=b"{}"):
+    path = root / ".pixsembly" / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(contents)
+    return "sha256:" + hashlib.sha256(contents).hexdigest()
+
+
+def add_transparent_contract(root, *, validation="passed", mode="interactive", retry=False):
+    path = _manifest_path(root, "assets")
+    value = json.loads(path.read_text())
+    value["mode"] = mode
+    value["approval"]["approved_by"] = "automation" if mode == "automatic" else "user"
+    prompt_checksum = write_artifact(root, "assets/prompts/dashboard/orb.r1.md", b"prompt")
+    contract = {
+        "schema_version": "1.0", "revision": 1, "screen_id": "dashboard", "asset_id": "orb",
+        "mode": "key_color", "selected_color": "#ff00ff", "prompt_path": "assets/prompts/dashboard/orb.r1.md",
+        "prompt_checksum": prompt_checksum,
+    }
+    contract_bytes = json.dumps(contract, sort_keys=True).encode()
+    contract_checksum = write_artifact(root, "assets/background-contracts/dashboard/orb.r1.json", contract_bytes)
+    value["outputs"].append(output("background_contract", "assets/background-contracts/dashboard/orb.r1.json",
+                                   checksum=contract_checksum, screen_id="dashboard", asset_id="orb", revision=1))
+    if validation:
+        raw_checksum = write_artifact(root, "assets/raw/dashboard/orb.png", b"raw")
+        metadata = {"schema_version": "1.0", "screen_id": "dashboard", "asset_id": "orb",
+                    "background_contract_path": "assets/background-contracts/dashboard/orb.r1.json",
+                    "background_contract_checksum": contract_checksum, "output_path": "assets/raw/dashboard/orb.png",
+                    "output_checksum": raw_checksum, "background_validation": {"status": validation,
+                    "raw_checksum": raw_checksum, "prompt_checksum": prompt_checksum,
+                    "contract_checksum": contract_checksum}}
+        metadata_checksum = write_artifact(root, "assets/raw/dashboard/orb.png.json", json.dumps(metadata).encode())
+        value["outputs"].append(output("asset_raw", "assets/raw/dashboard/orb.png", checksum=raw_checksum,
+                                      screen_id="dashboard", asset_id="orb", metadata_path="assets/raw/dashboard/orb.png.json",
+                                      metadata_checksum=metadata_checksum))
+    if retry:
+        digest = "sha256:" + "1" * 64
+        value["outputs"].append({"kind": "background_retry_authorization", "status": "approved",
+            "schema_version": "1.0", "screen_id": "dashboard", "asset_id": "orb", "mode": mode,
+            "actor": "automation" if mode == "automatic" else "user", "additional_attempt_budget": 1,
+            "consumed_count": 0, "prior_attempt_count": 1, "prior_contract_checksum": contract_checksum,
+            "prior_contract_revision": 1, "failure_path": "assets/raw-failures/dashboard/orb.a1." + "1" * 32 + ".json",
+            "failure_checksum": digest, "next_candidate": "#00ffff",
+            "next_contract_path": "assets/background-contracts/dashboard/orb.r2.json",
+            "next_contract_checksum": digest, "next_contract_revision": 2})
+    path.write_text(json.dumps(value))
+    return contract_checksum
+
+
 def completed_pipeline(root, *, through):
     """Write broad manifests with typed outputs through the named kind."""
     ordered = [
@@ -320,6 +368,67 @@ class OrchestratorTests(unittest.TestCase):
                     write_manifest(root, manifest("verification", "failed", outputs=[invalid]))
                     action = self.state.next_action(root)
                 self.assertEqual(action, {"action": "run_specialist", "skill": "verifying-visual-fidelity"})
+
+    def test_public_cli_routes_missing_or_stale_background_contract_to_prompt_writer(self):
+        for stale in (False, True):
+            with self.subTest(stale=stale), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory); completed_pipeline(root, through="asset_prompt")
+                assets = json.loads(_manifest_path(root, "assets").read_text())
+                next(item for item in assets["outputs"] if item["kind"] == "asset_prompt")["transparency_required"] = True
+                write_manifest(root, assets)
+                if stale:
+                    add_transparent_contract(root, validation=None)
+                    (root / ".pixsembly/assets/background-contracts/dashboard/orb.r1.json").write_text("drift")
+                result = subprocess.run([sys.executable, str(STATE_PATH), "next", str(root)], check=True,
+                                        capture_output=True, text=True)
+                self.assertEqual(json.loads(result.stdout), {"action": "run_specialist", "skill": "writing-asset-prompts"})
+
+    def test_public_cli_blocks_preparation_and_requests_interactive_retry_for_invalid_raw_background(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); completed_pipeline(root, through="asset_prompt")
+            assets = json.loads(_manifest_path(root, "assets").read_text())
+            next(item for item in assets["outputs"] if item["kind"] == "asset_prompt")["transparency_required"] = True
+            write_manifest(root, assets)
+            add_transparent_contract(root, validation="failed")
+            result = subprocess.run([sys.executable, str(STATE_PATH), "next", str(root)], check=True,
+                                    capture_output=True, text=True)
+        self.assertEqual(json.loads(result.stdout), {"action": "request_background_retry_approval",
+                         "stage": "assets", "asset_id": "orb"})
+
+    def test_public_cli_automatic_retry_requires_an_explicit_unspent_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); completed_pipeline(root, through="asset_prompt")
+            assets = json.loads(_manifest_path(root, "assets").read_text())
+            next(item for item in assets["outputs"] if item["kind"] == "asset_prompt")["transparency_required"] = True
+            write_manifest(root, assets)
+            add_transparent_contract(root, validation="failed", mode="automatic", retry=True)
+            result = subprocess.run([sys.executable, str(STATE_PATH), "automatic", str(root)], check=True,
+                                    capture_output=True, text=True)
+        self.assertEqual(json.loads(result.stdout), {"action": "run_specialist", "skill": "generating-image-assets"})
+
+    def test_public_cli_rejects_arbitrary_raw_entry_without_checksum_bound_contract(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); completed_pipeline(root, through="asset_prompt")
+            raw_checksum = write_artifact(root, "assets/raw/dashboard/orb.png", b"raw")
+            assets = json.loads(_manifest_path(root, "assets").read_text())
+            next(item for item in assets["outputs"] if item["kind"] == "asset_prompt")["transparency_required"] = True
+            assets["outputs"].append(output("asset_raw", "assets/raw/dashboard/orb.png", checksum=raw_checksum))
+            write_manifest(root, assets)
+            result = subprocess.run([sys.executable, str(STATE_PATH), "next", str(root)], check=True,
+                                    capture_output=True, text=True)
+        self.assertEqual(json.loads(result.stdout), {"action": "run_specialist", "skill": "writing-asset-prompts"})
+
+    def test_contract_checksum_drift_stales_asset_and_all_later_manifests(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); completed_pipeline(root, through="frontend_source")
+            add_transparent_contract(root, validation="passed")
+            write_manifest(root, manifest("verification", "completed"))
+            (root / ".pixsembly/assets/background-contracts/dashboard/orb.r1.json").write_text("drift")
+            self.state.next_action(root)
+            assets = json.loads(_manifest_path(root, "assets").read_text())
+            self.assertEqual(next(item for item in assets["outputs"] if item["kind"] == "background_contract")["status"], "stale")
+            for stage in ("ui-ir", "frontend", "verification"):
+                self.assertEqual(json.loads(_manifest_path(root, stage).read_text())["status"], "stale")
 
 
 if __name__ == "__main__":

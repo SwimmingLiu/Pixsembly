@@ -18,6 +18,8 @@ The command succeeds only when the manifests, exact eleven-skill layout, discove
 
 Ask the agent to use `using-pixsembly` with a requirement, project root, and any visual references. The orchestrator persists workflow state in the project-local `.pixsembly/` directory and selects one specialist at a time. The normal sequence is design prompts, UI mockups, asset planning and generation, transparent-asset preparation, UI IR extraction and validation, frontend generation, and visual verification.
 
+On the successful transparent-asset path, Pixsembly makes exactly one provider image-generation request. Candidate analysis, raw-background validation, boundary-connected transparency removal, feathering, contraction, and despill are local image processing and do not call an image provider. A validation failure cannot reach preparation: interactive mode asks before retrying, while automatic mode retries only with an explicit unspent budget and approved next contract.
+
 ### Interactive mode
 
 Interactive mode is the default. It pauses for explicit user approval after UI mockups and again after the asset plan. Approval is stored as `approved_by: user`; no downstream stage is inferred from chat history.
@@ -29,6 +31,8 @@ Automatic mode must be selected explicitly. At each approval gate the orchestrat
 ### Arbitrary-stage entry
 
 Start or resume at any stage by supplying the relevant approved input artifact or an existing `.pixsembly/` workspace and naming the desired outcome. `using-pixsembly` validates persisted manifests, checksums, versions, approval provenance, and prerequisites before choosing the next single action. It invalidates stale downstream work rather than silently reusing it.
+
+An arbitrary raw-image entry is accepted only when the raw PNG and adjacent metadata are bound to a current immutable background contract and the metadata contains a passed `raw_background_validation`. An unbound raw image is never treated as preparation-ready.
 
 ## Artifacts
 

@@ -135,13 +135,17 @@ class SkillLayoutTests(unittest.TestCase):
         contract_text = contracts.read_text(encoding="utf-8")
         self.assertIn(".pixsembly/design/brief.json", contract_text)
         self.assertIn(".pixsembly/ui-ir/screens/<screen-id>.json", contract_text)
+        self.assertIn(".pixsembly/assets/background-contracts/<screen-id>/<asset-id>.r<revision>.json", contract_text)
+        self.assertIn("raw_background_validation", contract_text)
+        self.assertIn("exactly one provider image-generation request", readme)
+        self.assertIn("local image processing", readme)
         self.assertNotIn("and timestamps", contract_text)
         self.assertTrue(verifier.is_file())
         self.assertIn(".superpowers/", ignore)
         self.assertIn(".pixsembly/", ignore)
 
     def test_public_schemas_are_valid_json_schemas(self):
-        for name in ("manifest", "design-brief", "assets-plan", "ui-ir"):
+        for name in ("manifest", "design-brief", "assets-plan", "ui-ir", "background-contract"):
             with self.subTest(name=name):
                 value = json.loads((ROOT / "schemas" / f"{name}.schema.json").read_text(encoding="utf-8"))
                 self.assertEqual(value["$schema"], "https://json-schema.org/draft/2020-12/schema")
