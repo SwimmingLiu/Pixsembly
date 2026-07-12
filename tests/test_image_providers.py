@@ -17,6 +17,15 @@ from image_providers import (  # noqa: E402
 
 
 class ImageProviderResolutionTests(unittest.TestCase):
+    def test_asset_generator_defaults_to_one_provider_attempt(self) -> None:
+        path = Path(__file__).resolve().parents[1] / "skills/generating-image-assets/scripts/generate_assets.py"
+        spec = __import__("importlib.util").util.spec_from_file_location("single_call_asset_generator", path)
+        module = __import__("importlib.util").util.module_from_spec(spec)
+        assert spec.loader is not None
+        sys.modules[spec.name] = module; spec.loader.exec_module(module)
+        args = module.build_parser().parse_args(["generate-assets", "--project-root", "."])
+        self.assertEqual(args.max_attempts, 1)
+
     def test_resolves_gpt_image_2_alias_to_zenmux_openai_provider(self) -> None:
         with patch.dict("os.environ", {"OPENAI_SUB_BASE_URL": "", "OPENAI_SUB_KEY": ""}, clear=False):
             resolved = resolve_model("gpt-image-2", provider_hint="")

@@ -11,8 +11,10 @@ import re
 import shutil
 import sys
 import tempfile
+import io
 from pathlib import Path
 from typing import Any
+from PIL import Image
 
 _IMAGE_PATH = Path(__file__).with_name("generate_image.py")
 _SPEC = importlib.util.spec_from_file_location("pixsembly_asset_generate_image", _IMAGE_PATH)
@@ -29,6 +31,7 @@ def _local_module(name: str, filename: str):
 
 _PLAN_CONTRACT = _local_module("pixsembly_asset_plan_contract", "plan_contract.py")
 _MANIFEST_CONTRACT = _local_module("pixsembly_asset_manifest_contract", "manifest_contract.py")
+_BACKGROUND_VALIDATION = _local_module("pixsembly_asset_background_validation", "background_validation.py")
 
 SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 SHA = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -108,6 +111,7 @@ def requests_for(root: Path, plan: dict[str, Any], manifest: dict[str, Any]) -> 
     try: _PLAN_CONTRACT.validate_plan(plan, root)
     except _PLAN_CONTRACT.AssetPromptError as exc: raise GenerationError(str(exc)) from None
     prompt_records: dict[tuple[str, str], dict[str, Any]] = {}
+    contract_records: dict[tuple[str, str], dict[str, Any]] = {}
     for item in manifest["outputs"]:
         if not isinstance(item, dict):
             raise GenerationError("malformed manifest output")
@@ -120,6 +124,8 @@ def requests_for(root: Path, plan: dict[str, Any], manifest: dict[str, Any]) -> 
         if item.get("kind") == "asset_prompt" and item.get("status") == "completed":
             key = (str(item.get("screen_id", "dashboard")), str(item.get("asset_id", "")))
             prompt_records[key] = item
+        if item.get("kind") == "background_contract" and item.get("status") == "completed":
+            contract_records[(str(item.get("screen_id", "")), str(item.get("asset_id", "")))] = item
     result = []
     missing = set(missing_asset_ids(root, plan, manifest))
     seen: set[tuple[str, str]] = set()
@@ -160,6 +166,21 @@ def requests_for(root: Path, plan: dict[str, Any], manifest: dict[str, Any]) -> 
                 raise GenerationError(f"prompt checksum mismatch for {asset_id}")
             if not reference_path.is_file():
                 raise GenerationError(f"reference crop missing for {asset_id}")
+            contract_record = contract_records.get(key)
+            expected_contract = f"assets/background-contracts/{screen_id}/{asset_id}.json"
+            if (contract_record is None or contract_record.get("path") != expected_contract
+                    or not SHA.fullmatch(str(contract_record.get("checksum", "")))):
+                raise GenerationError(f"approved background contract missing for {asset_id}")
+            contract_path = confined(root, expected_contract, ("assets", "background-contracts", screen_id))
+            if not contract_path.is_file() or checksum(contract_path) != contract_record["checksum"]:
+                raise GenerationError(f"background contract checksum mismatch for {asset_id}")
+            contract = read_object(contract_path)
+            try: _PLAN_CONTRACT.validate_background_contract(contract, screen_id=screen_id, asset_id=asset_id)
+            except _PLAN_CONTRACT.AssetPromptError as exc: raise GenerationError(str(exc)) from None
+            if (contract["prompt_path"] != record["path"] or contract["prompt_checksum"] != record["checksum"]
+                    or contract["reference_crop"] != asset["reference_crop"]
+                    or contract["reference_checksum"] != checksum(reference_path)):
+                raise GenerationError(f"background contract checksum binding mismatch for {asset_id}")
             output_rel = f"assets/raw/{screen_id}/{asset_id}.png"
             output = confined(root, output_rel, ("assets", "raw", screen_id))
             metadata = output.with_suffix(".png.json")
@@ -167,7 +188,9 @@ def requests_for(root: Path, plan: dict[str, Any], manifest: dict[str, Any]) -> 
                 raise GenerationError(f"raw artifact already exists for {asset_id}")
             result.append({"screen_id": screen_id, "asset_id": asset_id, "prompt_path": prompt_path,
                            "prompt_checksum": record["checksum"], "reference_path": reference_path,
-                           "reference_checksum": checksum(reference_path), "output": output, "output_rel": output_rel})
+                           "reference_checksum": checksum(reference_path), "contract": contract,
+                           "contract_path": contract_path, "contract_checksum": contract_record["checksum"],
+                           "output": output, "output_rel": output_rel})
     return result
 
 
@@ -234,11 +257,25 @@ def run(args: argparse.Namespace) -> int:
             else:
                 raise GenerationError(f"{job['asset_id']}: {last_error}")
             staged_image = txn / f"{job['screen_id']}--{job['asset_id']}.png"; staged_image.write_bytes(image)
+            try:
+                with Image.open(io.BytesIO(image)) as raw_image:
+                    raw_image.load()
+                    validation = _BACKGROUND_VALIDATION.validate_raw_background(raw_image, job["contract"])
+            except Exception:
+                raise GenerationError(f"{job['asset_id']}: raw image validation failed") from None
+            raw_checksum = checksum(staged_image)
+            validation.update({"raw_checksum": raw_checksum, "prompt_checksum": job["prompt_checksum"],
+                               "contract_checksum": job["contract_checksum"]})
+            if validation["status"] != "passed":
+                job["failure_code"] = validation["failure_code"]
+                raise GenerationError(f"{job['asset_id']}: background validation failed")
             metadata_value = {"schema_version": "1.0", "state": "generated_raw", "attempts": attempt,
                 "screen_id": job["screen_id"], "asset_id": job["asset_id"], "prompt_path": job["prompt_path"].relative_to(root / ".pixsembly").as_posix(),
                 "prompt_checksum": job["prompt_checksum"], "reference_crop": job["reference_path"].relative_to(root / ".pixsembly").as_posix(),
                 "reference_checksum": job["reference_checksum"], "provider": provider, "model": model, "mime_type": mime,
-                "output_path": job["output_rel"], "output_checksum": checksum(staged_image)}
+                "background_contract_path": job["contract_path"].relative_to(root / ".pixsembly").as_posix(),
+                "background_contract_checksum": job["contract_checksum"], "background_validation": validation,
+                "output_path": job["output_rel"], "output_checksum": raw_checksum}
             staged_meta = staged_image.with_suffix(".png.json"); staged_meta.write_text(json.dumps(metadata_value, indent=2) + "\n")
             staged.append((job, staged_image, staged_meta, metadata_value))
         promoted: list[tuple[int, str]] = []
@@ -269,7 +306,8 @@ def run(args: argparse.Namespace) -> int:
         manifest = original_manifest
         actual_attempts = max((job.get("attempts", 0) for job in jobs), default=0)
         manifest["errors"].append({"stage": "generation", "asset_id": asset_id, "state": "failed",
-                                   "attempts": actual_attempts, "message": "provider request failed (details redacted)"})
+                                   "attempts": actual_attempts, "failure_code": next((job.get("failure_code") for job in jobs if job.get("failure_code")), "generation_failed"),
+                                   "message": "asset generation failed (details redacted)"})
         try:
             atomic_manifest(manifest_path, manifest)
         except Exception:
@@ -288,7 +326,8 @@ def build_parser() -> argparse.ArgumentParser:
     command.add_argument("--project-root", required=True); command.add_argument("--model", default="gpt-image-2")
     command.add_argument("--provider", default=""); command.add_argument("--api-key", default="", help=argparse.SUPPRESS)
     command.add_argument("--base-url", default="", help=argparse.SUPPRESS); command.add_argument("--dry-run", action="store_true")
-    command.add_argument("--max-attempts", type=int, choices=range(1, 4), default=2)
+    command.add_argument("--max-attempts", type=int, choices=range(1, 4), default=1,
+                         help="explicit bounded provider-error attempt budget (default: 1)")
     return parser
 
 

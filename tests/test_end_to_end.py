@@ -66,11 +66,14 @@ def next_action(root: Path) -> dict:
 
 def write_generation_workspace(root: Path) -> Path:
     assets = root / ".pixsembly/assets"; refs = assets / "refs/home"; prompts = assets / "prompts/home"
-    refs.mkdir(parents=True); prompts.mkdir(parents=True); plan_assets=[]; records=[]
+    refs.mkdir(parents=True); prompts.mkdir(parents=True); contracts=assets/"background-contracts/home"; contracts.mkdir(parents=True); plan_assets=[]; records=[]
     for asset_id in ("hero-orb", "hero-backdrop"):
         ref=refs/f"{asset_id}-crop.png"; shutil.copyfile(FIXTURES/"mockup.png", ref)
         prompt=prompts/f"{asset_id}.md"; prompt.write_text(f"Render {asset_id}.")
         records.append(artifact("asset_prompt", f"assets/prompts/home/{asset_id}.md", prompt, screen_id="home", asset_id=asset_id))
+        contract={"schema_version":"1.0","screen_id":"home","asset_id":asset_id,"mode":"key_color","selected_color":"#ff00ff","threshold_delta_e":18.0,"feather_delta_e":8.0,"edge_contract":1,"padding":8,"despill":True,"material_risks":[],"candidates":[{"color":"#ff00ff","minimum_delta_e":50.0,"edge_minimum_delta_e":50.0,"conflict_ratio":0.0,"minimum_required_delta_e":24.0,"dominant_minimum_delta_e":50.0,"protected_minimum_delta_e":50.0,"score":100.0,"decision":"selected","reason":"safe"}],"reference_crop":f"assets/refs/home/{asset_id}-crop.png","reference_checksum":digest(ref),"prompt_path":f"assets/prompts/home/{asset_id}.md","prompt_checksum":digest(prompt)}
+        contract_path=contracts/f"{asset_id}.json"; contract_path.write_text(json.dumps(contract))
+        records.append(artifact("background_contract",f"assets/background-contracts/home/{asset_id}.json",contract_path,screen_id="home",asset_id=asset_id))
         plan_assets.append({"id":asset_id,"label":asset_id,"category":"illustration","status":"confirmed","directive":"ai_candidate","rationale":"workflow fixture","storage":{"final_path":f"assets/generated/home/{asset_id}.png"},"reference_crop":f"assets/refs/home/{asset_id}-crop.png","history":[{"round":1,"action":"confirmed","note":"fixture"}]})
     plan={"schema_version":"1.0","stage":"assets","status":"awaiting_approval","review_round":1,"project_name":"Acme","screens":[{"id":"home","source_image":str(FIXTURES/"mockup.png"),"width":80,"height":60,"checksum":digest(FIXTURES/"mockup.png"),"candidate_decisions":[],"assets":plan_assets}]}
     (assets/"assets-plan.json").write_text(json.dumps(plan))
@@ -144,7 +147,9 @@ class EndToEndWorkflowTests(unittest.TestCase):
             root=Path(d); mp=write_generation_workspace(root); raw=root/".pixsembly/assets/raw/home"; raw.mkdir(parents=True)
             existing=raw/"hero-orb.png"; shutil.copyfile(FIXTURES/"mockup.png",existing); existing_meta=existing.with_suffix(".png.json"); existing_meta.write_text("{\"existing\":true}")
             value=json.loads(mp.read_text()); value["outputs"].append(artifact("asset_raw","assets/raw/home/hero-orb.png",existing,screen_id="home",asset_id="hero-orb")); mp.write_text(json.dumps(value)); before=(existing.read_bytes(),existing_meta.read_bytes())
-            with self.fake.serve(FIXTURES/"mockup.png") as (url,calls):
+            generated=root/"provider.png"; Image.new("RGB",(80,60),"#ff00ff").save(generated)
+            image=Image.open(generated); image.paste("#123456",(20,15,60,45)); image.save(generated)
+            with self.fake.serve(generated) as (url,calls):
                 result=cli(GENERATOR,"generate-assets","--project-root",root,"--model","gpt-image-2","--provider","right-code","--api-key","fake","--base-url",url)
             self.assertEqual(result.returncode,0,result.stderr); self.assertEqual(len(calls),1); self.assertIn("hero-backdrop",calls[0]["prompt"])
             self.assertEqual((existing.read_bytes(),existing_meta.read_bytes()),before); self.assertTrue((raw/"hero-backdrop.png").is_file())

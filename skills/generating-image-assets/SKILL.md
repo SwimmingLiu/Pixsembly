@@ -17,19 +17,26 @@ performs transparency conversion or other image cleanup.
    `.pixsembly/assets/assets-plan.json`.
 2. Preview the complete batch with `--dry-run`. Verify that each request uses its
    asset-specific crop, never the full mockup.
-3. Run `generate-assets`. The command validates every path and conflict before
-   provider calls and stages the whole batch before promotion.
+3. Run `generate-assets`. The successful path makes exactly one provider call per
+   asset, validates the immutable background contract locally, and stages the
+   whole batch before promotion.
 4. Inspect `.pixsembly/assets/raw/<screen-id>/<asset-id>.png` and adjacent
    `.png.json`. A raw path is immutable; change the plan/revision contract rather
    than overwriting it.
-5. Hand `generated_raw` artifacts to a separate post-processing skill.
+5. Hand only raw artifacts whose adjacent metadata contains a checksum-bound,
+   passed `background_validation` record to a separate post-processing skill.
 
 ```bash
 python3 skills/generating-image-assets/scripts/generate_assets.py generate-assets \
   --project-root "$PWD" --model gpt-image-2 --dry-run
 python3 skills/generating-image-assets/scripts/generate_assets.py generate-assets \
-  --project-root "$PWD" --model gpt-image-2 --max-attempts 2
+  --project-root "$PWD" --model gpt-image-2
 ```
 
-Failures are bounded to three attempts and persisted in the manifest with provider
-details redacted. Never paste credentials into command arguments or logs.
+A background validation failure stops after that call and publishes no raw record.
+It is never implicit retry authority. Interactive retry requires recorded user approval
+for a new immutable prompt/background-contract revision; automatic retry
+requires an explicit configured budget and next approved candidate. Start a new
+invocation only after that record exists. `--max-attempts` grants a bounded retry
+budget for provider transport errors, not contract-validation failures. Every
+failure is redacted; never paste credentials into arguments or logs.

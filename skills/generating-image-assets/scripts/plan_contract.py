@@ -23,10 +23,38 @@ CHECKSUM = re.compile(r"^sha256:[0-9a-f]{64}$")
 HISTORY_KEYS = {"round", "action", "note"}
 DECISION_KEYS = {"id", "decision", "directive", "history"}
 BBOX_KEYS = {"x", "y", "width", "height", "purpose"}
+BACKGROUND_CONTRACT_KEYS = {"schema_version", "screen_id", "asset_id", "mode", "selected_color",
+    "threshold_delta_e", "feather_delta_e", "edge_contract", "padding", "despill", "material_risks",
+    "candidates", "reference_crop", "reference_checksum", "prompt_path", "prompt_checksum"}
 
 
 class AssetPromptError(RuntimeError):
     pass
+
+
+def validate_background_contract(value: Any, *, screen_id: str, asset_id: str) -> dict[str, Any]:
+    """Validate the Task 1 public key-color contract without importing its producer."""
+    if not isinstance(value, dict) or set(value) != BACKGROUND_CONTRACT_KEYS:
+        raise AssetPromptError("background contract has unsupported fields")
+    if value.get("schema_version") != "1.0" or value.get("mode") != "key_color":
+        raise AssetPromptError("background contract has unsupported version or mode")
+    if value.get("screen_id") != screen_id or value.get("asset_id") != asset_id:
+        raise AssetPromptError("background contract identity mismatch")
+    if not re.fullmatch(r"#[0-9a-f]{6}", str(value.get("selected_color", ""))):
+        raise AssetPromptError("background contract selected_color is malformed")
+    for field in ("threshold_delta_e", "feather_delta_e"):
+        if not isinstance(value.get(field), (int, float)) or isinstance(value[field], bool) or value[field] <= 0:
+            raise AssetPromptError(f"background contract {field} is malformed")
+    if not isinstance(value.get("edge_contract"), int) or isinstance(value["edge_contract"], bool) or value["edge_contract"] < 1:
+        raise AssetPromptError("background contract edge_contract is malformed")
+    if not isinstance(value.get("padding"), int) or isinstance(value["padding"], bool) or value["padding"] < 0:
+        raise AssetPromptError("background contract padding is malformed")
+    if not isinstance(value.get("despill"), bool) or not isinstance(value.get("material_risks"), list) or not isinstance(value.get("candidates"), list):
+        raise AssetPromptError("background contract collections are malformed")
+    for field in ("reference_checksum", "prompt_checksum"):
+        if not isinstance(value.get(field), str) or not CHECKSUM.fullmatch(value[field]):
+            raise AssetPromptError(f"background contract {field} is malformed")
+    return value
 
 
 def read_object(path: Path) -> dict[str, Any]:
