@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -759,11 +760,20 @@ class TransparentPreparationTests(unittest.TestCase):
         sys.modules[spec.name] = module
         spec.loader.exec_module(module)
         cls.preparer = module
+        cls.asset_plan = load_module()
+        prompt_spec = importlib.util.spec_from_file_location("task8_prompt_contract", PROMPT_MODULE_PATH)
+        prompt_module = importlib.util.module_from_spec(prompt_spec)
+        assert prompt_spec.loader is not None
+        sys.modules[prompt_spec.name] = prompt_module
+        prompt_spec.loader.exec_module(prompt_module)
+        cls.prompt_contract = prompt_module
 
     def write_workspace(self, root: Path, jobs: list[tuple[str, str]]) -> Path:
         assets_root = root / ".pixsembly/assets"
         raw_root = assets_root / "raw/dashboard"
         raw_root.mkdir(parents=True)
+        refs_root = assets_root / "refs/dashboard"
+        refs_root.mkdir(parents=True)
         plan_assets = []
         outputs = []
         for asset_id, mode in jobs:
@@ -784,13 +794,26 @@ class TransparentPreparationTests(unittest.TestCase):
                             "threshold": 248, "feather": 8, "edge_contract": 0, "padding": 1}
             else:
                 strategy = {"needs_transparency": False, "mode": "opaque"}
-            plan_assets.append({"id": asset_id, "status": "confirmed", "background_strategy": strategy})
+            reference = refs_root / f"{asset_id}-crop.png"
+            reference.write_bytes(fixture.read_bytes())
+            plan_assets.append({
+                "id": asset_id, "label": asset_id, "category": "illustration",
+                "status": "confirmed", "directive": "ai_candidate", "rationale": "test asset",
+                "storage": {"final_path": f"assets/generated/dashboard/{asset_id}.png"},
+                "reference_crop": f"assets/refs/dashboard/{asset_id}-crop.png",
+                "history": [{"round": 1, "action": "confirmed", "note": "review"}],
+                "source_bbox": {"x": 1, "y": 1, "width": 4, "height": 4,
+                                "purpose": "reference_only_not_final_asset"},
+                "background_strategy": strategy,
+            })
             outputs.append({"kind": "asset_raw", "status": "completed", "state": "generated_raw",
                             "screen_id": "dashboard", "asset_id": asset_id,
                             "path": f"assets/raw/dashboard/{asset_id}.png", "checksum": raw_checksum})
         plan = {"schema_version": "1.0", "stage": "assets", "status": "awaiting_approval",
                 "review_round": 1, "project_name": "acme",
-                "screens": [{"id": "dashboard", "assets": plan_assets}]}
+                "screens": [{"id": "dashboard", "source_image": str(root / "dashboard.png"),
+                             "width": 100, "height": 100, "checksum": "sha256:" + "a" * 64,
+                             "candidate_decisions": [], "assets": plan_assets}]}
         manifest = {"schema_version": "1.0", "stage": "assets", "status": "awaiting_approval",
                     "mode": "interactive", "revision": 1, "inputs": [], "outputs": outputs,
                     "approval": {"required": True, "status": "approved", "approved_by": "user"},
@@ -799,6 +822,136 @@ class TransparentPreparationTests(unittest.TestCase):
         manifest_path = assets_root / "manifest.json"
         manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
         return manifest_path
+
+    def assert_no_preparation_residue(self, root: Path, manifest_path: Path, before: bytes) -> None:
+        self.assertEqual(manifest_path.read_bytes(), before)
+        self.assertEqual(list((root / ".pixsembly/assets").glob(".prepared-assets-txn-*")), [])
+        prepared = root / ".pixsembly/assets/prepared"
+        self.assertEqual(list(prepared.rglob("*.png")) if prepared.exists() else [], [])
+
+    def test_task5_plan_acceptance_parity_and_task8_extension(self):
+        mutations = [
+            lambda plan: None,
+            lambda plan: plan.update(schema_version="2.0"),
+            lambda plan: plan.update(review_round=True),
+            lambda plan: plan["screens"][0].update(width="100"),
+            lambda plan: plan["screens"][0].update(checksum="bad"),
+            lambda plan: plan["screens"][0]["assets"][0].update(storage={"final_path": "../bad.png"}),
+            lambda plan: plan["screens"][0]["assets"][0].update(history=[{"round": 0, "action": "x", "note": "x"}]),
+            lambda plan: plan["screens"].append(json.loads(json.dumps(plan["screens"][0]))),
+        ]
+        for mutate in mutations:
+            with self.subTest(mutate=mutate), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                self.write_workspace(root, [("glass-orb", "key_color")])
+                extended = json.loads((root / ".pixsembly/assets/assets-plan.json").read_text())
+                mutate(extended)
+                upstream = json.loads(json.dumps(extended))
+                for screen in upstream.get("screens", []):
+                    for asset in screen.get("assets", []):
+                        asset.pop("background_strategy", None)
+                try:
+                    self.asset_plan.validate_plan(upstream)
+                    task5_ok = True
+                except self.asset_plan.PixsemblyError:
+                    task5_ok = False
+                try:
+                    self.prompt_contract.validate_plan(upstream, root)
+                    task6_ok = True
+                except self.prompt_contract.AssetPromptError:
+                    task6_ok = False
+                try:
+                    self.preparer.validate_plan(extended, root)
+                    consumer_ok = True
+                except self.preparer.PreparationError:
+                    consumer_ok = False
+                self.assertEqual(task6_ok, task5_ok)
+                self.assertEqual(consumer_ok, task5_ok)
+
+    def test_task6_manifest_acceptance_parity(self):
+        mutations = [
+            lambda manifest: None,
+            lambda manifest: manifest.update(status="paused"),
+            lambda manifest: manifest.update(revision=True),
+            lambda manifest: manifest.update(inputs={}),
+            lambda manifest: manifest.update(outputs=[None]),
+            lambda manifest: manifest.update(errors={}),
+            lambda manifest: manifest.update(created_by=""),
+            lambda manifest: manifest.update(mode="batch"),
+            lambda manifest: manifest.update(approval={"required": True, "status": "approved", "approved_by": "automation"}),
+        ]
+        for mutate in mutations:
+            with self.subTest(mutate=mutate), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                manifest_path = self.write_workspace(root, [("glass-orb", "key_color")])
+                manifest = json.loads(manifest_path.read_text())
+                mutate(manifest)
+                try:
+                    self.prompt_contract.validate_manifest(manifest)
+                    producer_ok = True
+                except self.prompt_contract.AssetPromptError:
+                    producer_ok = False
+                try:
+                    self.preparer.require_approval(manifest)
+                    consumer_ok = True
+                except self.preparer.PreparationError:
+                    consumer_ok = False
+                self.assertEqual(consumer_ok, producer_ok)
+
+    def test_manifest_contract_rejects_public_shape_and_type_mutations(self):
+        mutations = [
+            lambda manifest: manifest.update(extra=True),
+            lambda manifest: manifest.update(status="paused"),
+            lambda manifest: manifest.update(revision=True),
+            lambda manifest: manifest.update(inputs={}),
+            lambda manifest: manifest.update(outputs=[None]),
+            lambda manifest: manifest.update(errors={}),
+            lambda manifest: manifest.update(created_by=""),
+            lambda manifest: manifest.update(mode="batch"),
+            lambda manifest: manifest.update(approval={"required": True, "status": "approved", "approved_by": "automation"}),
+        ]
+        for mutate in mutations:
+            with self.subTest(mutate=mutate), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                manifest_path = self.write_workspace(root, [("glass-orb", "key_color")])
+                manifest = json.loads(manifest_path.read_text())
+                mutate(manifest)
+                manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+                before = manifest_path.read_bytes()
+                self.assertEqual(self.preparer.cli_main(["prepare-assets", "--project-root", str(root)]), 1)
+                self.assert_no_preparation_residue(root, manifest_path, before)
+
+    def test_background_strategy_requires_exact_mode_specific_schema(self):
+        mutations = [
+            lambda strategy: strategy.update(extra=True),
+            lambda strategy: strategy.pop("threshold"),
+            lambda strategy: strategy.update(padding=True),
+            lambda strategy: strategy.update(despill="yes"),
+            lambda strategy: strategy.update(needs_transparency=False),
+        ]
+        for mutate in mutations:
+            with self.subTest(mutate=mutate), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                manifest_path = self.write_workspace(root, [("glass-orb", "key_color")])
+                plan_path = root / ".pixsembly/assets/assets-plan.json"
+                plan = json.loads(plan_path.read_text())
+                mutate(plan["screens"][0]["assets"][0]["background_strategy"])
+                plan_path.write_text(json.dumps(plan), encoding="utf-8")
+                before = manifest_path.read_bytes()
+                self.assertEqual(self.preparer.cli_main(["prepare-assets", "--project-root", str(root)]), 1)
+                self.assert_no_preparation_residue(root, manifest_path, before)
+
+        for forbidden in ({"color": "#00ff00"}, {"threshold": 1}, {"padding": 1}):
+            with self.subTest(opaque=forbidden), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                manifest_path = self.write_workspace(root, [("backdrop", "opaque")])
+                plan_path = root / ".pixsembly/assets/assets-plan.json"
+                plan = json.loads(plan_path.read_text())
+                plan["screens"][0]["assets"][0]["background_strategy"].update(forbidden)
+                plan_path.write_text(json.dumps(plan), encoding="utf-8")
+                before = manifest_path.read_bytes()
+                self.assertEqual(self.preparer.cli_main(["prepare-assets", "--project-root", str(root)]), 1)
+                self.assert_no_preparation_residue(root, manifest_path, before)
 
     def test_key_color_transparency_preserves_white_and_removes_chroma_fringe(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -820,6 +973,34 @@ class TransparentPreparationTests(unittest.TestCase):
                         red, green, blue, value = output.getpixel((x, y))
                         if 0 < value < 255:
                             self.assertLessEqual(green - max(red, blue), 12)
+
+    def test_edge_contraction_then_despill_cleans_new_semitransparent_pixels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source.png"
+            output = root / "output.png"
+            image = Image.new("RGB", (7, 7), (0, 255, 0))
+            pixels = image.load()
+            for y in range(1, 6):
+                for x in range(1, 6):
+                    pixels[x, y] = ((50, 220, 50) if x in (1, 5) or y in (1, 5)
+                                    else (80, 170, 80))
+            pixels[3, 3] = (255, 255, 255)
+            image.save(source)
+            strategy = {"needs_transparency": True, "mode": "key_color", "color": "#00ff00",
+                        "threshold": 24, "feather": 96, "despill": True,
+                        "edge_contract": 1, "padding": 1}
+
+            self.preparer.prepare(source, output, strategy)
+
+            with Image.open(output) as prepared:
+                self.assertEqual(prepared.getpixel((2, 2))[:3], (255, 255, 255))
+                self.assertGreater(prepared.getpixel((2, 2))[3], 240)
+                semitransparent = [prepared.getpixel((x, y)) for y in range(prepared.height)
+                                   for x in range(prepared.width) if 0 < prepared.getpixel((x, y))[3] < 255]
+                self.assertTrue(semitransparent)
+                for red, green, blue, _ in semitransparent:
+                    self.assertLessEqual(green - max(red, blue), 12)
 
     def test_white_to_alpha_only_removes_edge_connected_white(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -895,6 +1076,35 @@ class TransparentPreparationTests(unittest.TestCase):
             self.assertEqual(list(Path(outside_tmp).rglob("*")), [])
             self.assertEqual(manifest_path.read_bytes(), before)
 
+    def test_raw_source_rejects_symlink_leaf_even_when_checksum_matches(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside_tmp:
+            root = Path(tmp)
+            manifest_path = self.write_workspace(root, [("glass-orb", "key_color")])
+            raw = root / ".pixsembly/assets/raw/dashboard/glass-orb.png"
+            outside = Path(outside_tmp) / "same.png"
+            outside.write_bytes(raw.read_bytes())
+            raw.unlink()
+            raw.symlink_to(outside)
+            before = manifest_path.read_bytes()
+
+            self.assertEqual(self.preparer.cli_main(["prepare-assets", "--project-root", str(root)]), 1)
+
+            self.assert_no_preparation_residue(root, manifest_path, before)
+
+    def test_raw_source_rejects_parent_symlink_into_other_pixsembly_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest_path = self.write_workspace(root, [("glass-orb", "key_color")])
+            raw_parent = root / ".pixsembly/assets/raw/dashboard"
+            relocated = root / ".pixsembly/assets/refs/raw-relocated"
+            raw_parent.rename(relocated)
+            raw_parent.symlink_to(relocated, target_is_directory=True)
+            before = manifest_path.read_bytes()
+
+            self.assertEqual(self.preparer.cli_main(["prepare-assets", "--project-root", str(root)]), 1)
+
+            self.assert_no_preparation_residue(root, manifest_path, before)
+
     def test_manifest_commit_failure_rolls_back_artifacts_and_temporary_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -907,6 +1117,76 @@ class TransparentPreparationTests(unittest.TestCase):
             self.assertEqual(manifest_path.read_bytes(), before)
             self.assertFalse(manifest_path.with_name(".manifest.json.tmp").exists())
             self.assertEqual(list((root / ".pixsembly/assets/prepared").rglob("*.png")), [])
+
+    def test_transaction_creation_failure_closes_preopened_descriptors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest_path = self.write_workspace(root, [("glass-orb", "key_color")])
+            before = manifest_path.read_bytes()
+            opened: list[int] = []
+            real_open = self.preparer.os.open
+
+            def tracked_open(*args, **kwargs):
+                descriptor = real_open(*args, **kwargs)
+                opened.append(descriptor)
+                return descriptor
+
+            with mock.patch.object(self.preparer.os, "open", side_effect=tracked_open), \
+                 mock.patch.object(self.preparer.tempfile, "mkdtemp", side_effect=OSError("injected txn failure")):
+                self.assertEqual(self.preparer.cli_main(["prepare-assets", "--project-root", str(root)]), 1)
+
+            self.assertTrue(opened)
+            for descriptor in opened:
+                with self.assertRaises(OSError):
+                    os.fstat(descriptor)
+            self.assert_no_preparation_residue(root, manifest_path, before)
+
+    def test_destination_mkdir_failure_closes_prior_descriptor_without_transaction(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest_path = self.write_workspace(root, [("first", "key_color"), ("second", "opaque")])
+            before = manifest_path.read_bytes()
+            (root / ".pixsembly/assets/prepared/dashboard").mkdir(parents=True)
+            opened: list[int] = []
+            real_open = self.preparer.os.open
+            real_mkdir = Path.mkdir
+            mkdir_calls = 0
+
+            def tracked_open(*args, **kwargs):
+                descriptor = real_open(*args, **kwargs)
+                opened.append(descriptor)
+                return descriptor
+
+            def fail_second_mkdir(path, *args, **kwargs):
+                nonlocal mkdir_calls
+                if "assets/prepared" in path.as_posix():
+                    mkdir_calls += 1
+                    if mkdir_calls == 2:
+                        raise OSError("injected mkdir failure")
+                return real_mkdir(path, *args, **kwargs)
+
+            with mock.patch.object(self.preparer.os, "open", side_effect=tracked_open), \
+                 mock.patch.object(Path, "mkdir", new=fail_second_mkdir):
+                self.assertEqual(self.preparer.cli_main(["prepare-assets", "--project-root", str(root)]), 1)
+
+            self.assertTrue(opened)
+            for descriptor in opened:
+                with self.assertRaises(OSError):
+                    os.fstat(descriptor)
+            self.assert_no_preparation_residue(root, manifest_path, before)
+
+    def test_manifest_read_failure_creates_no_transaction_or_descriptor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest_path = self.write_workspace(root, [("glass-orb", "key_color")])
+            before = manifest_path.read_bytes()
+            with mock.patch.object(self.preparer, "read_object", side_effect=self.preparer.PreparationError("injected read failure")), \
+                 mock.patch.object(self.preparer.os, "open") as open_call, \
+                 mock.patch.object(self.preparer.tempfile, "mkdtemp") as txn_call:
+                self.assertEqual(self.preparer.cli_main(["prepare-assets", "--project-root", str(root)]), 1)
+            open_call.assert_not_called()
+            txn_call.assert_not_called()
+            self.assert_no_preparation_residue(root, manifest_path, before)
 
     def test_preparation_module_is_self_contained_and_provider_free(self):
         text = PREPARATION_MODULE_PATH.read_text(encoding="utf-8")
