@@ -415,20 +415,30 @@ def command_crop_refs(args: argparse.Namespace) -> int:
     plan = read_json(paths.assets_plan)
     validate_plan(plan)
     work = [(screen, asset) for screen in plan["screens"] for asset in screen["assets"] if asset["status"] == "confirmed" and "source_bbox" in asset]
-    sources = {screen["id"]: verify_screen_source_image(screen) for screen, _asset in work}
+    resolved_root = paths.pixsembly_dir.resolve()
+    sources: dict[str, Path] = {}
+    prepared: list[tuple[Path, dict[str, Any], Path, Path]] = []
+
+    # Complete batch preflight: no mkdir or crop write is permitted in this pass.
     for screen, asset in work:
+        if screen["id"] not in sources:
+            sources[screen["id"]] = verify_screen_source_image(screen)
         bbox = asset["source_bbox"]
+        validate_source_bbox(bbox, canvas_width=screen["width"], canvas_height=screen["height"])
         target = paths.pixsembly_dir / asset["reference_crop"]
-        resolved_root = paths.pixsembly_dir.resolve()
         resolved_target = target.resolve(strict=False)
         try:
             resolved_target.relative_to(resolved_root)
         except ValueError as exc:
             raise PixsemblyError(f"reference crop destination escapes .pixsembly: {target}") from exc
+        prepared.append((sources[screen["id"]], bbox, target, resolved_target))
+
+    # Separate write pass, reached only when every batch item passed preflight.
+    for source, bbox, target, resolved_target in prepared:
         target.parent.mkdir(parents=True, exist_ok=True)
         if target.resolve(strict=False) != resolved_target:
             raise PixsemblyError(f"reference crop destination changed during validation: {target}")
-        with Image.open(sources[screen["id"]]) as image:
+        with Image.open(source) as image:
             image.crop((bbox["x"], bbox["y"], bbox["x"] + bbox["width"], bbox["y"] + bbox["height"])).save(target)
     return 0
 

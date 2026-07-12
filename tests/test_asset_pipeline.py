@@ -143,6 +143,43 @@ class AssetPipelineTests(unittest.TestCase):
             self.assertEqual(self.asset_plan.cli_main(["crop-refs", "--project-root", str(root)]), 1)
             self.assertFalse((outside / "dashboard/acme-logo-crop.png").exists())
 
+    def test_crop_refs_batch_preflight_writes_nothing_when_later_destination_is_unsafe(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside_tmp:
+            root = Path(tmp)
+            outside = Path(outside_tmp)
+            safe_source = root / "safe.png"
+            unsafe_source = root / "unsafe.png"
+            Image.new("RGB", (40, 40), "#123456").save(safe_source)
+            Image.new("RGB", (40, 40), "#654321").save(unsafe_source)
+            self.assertEqual(self.asset_plan.cli_main([
+                "init", "--project-root", str(root), "--project-name", "batch",
+                "--screen", f"safe={safe_source}", "--screen", f"unsafe={unsafe_source}",
+            ]), 0)
+            for screen_id in ("safe", "unsafe"):
+                candidates = root / f"{screen_id}-candidates.json"
+                candidates.write_text(json.dumps({
+                    "screen_id": screen_id,
+                    "assets": [{
+                        "id": f"{screen_id}-art", "label": f"{screen_id} art",
+                        "category": "complex_visual", "rationale": "Complex visual.",
+                        "source_bbox": {"x": 1, "y": 1, "width": 10, "height": 10},
+                    }],
+                }), encoding="utf-8")
+                self.assertEqual(self.asset_plan.cli_main([
+                    "propose", "--project-root", str(root), "--candidates", str(candidates),
+                ]), 0)
+                self.assertEqual(self.asset_plan.cli_main([
+                    "review", "--project-root", str(root), "--confirm", f"{screen_id}-art",
+                ]), 0)
+            refs = root / ".pixsembly/assets/refs"
+            (refs / "unsafe").symlink_to(outside, target_is_directory=True)
+
+            self.assertEqual(self.asset_plan.cli_main(["crop-refs", "--project-root", str(root)]), 1)
+
+            self.assertFalse((refs / "safe").exists())
+            self.assertFalse((refs / "safe/safe-art-crop.png").exists())
+            self.assertFalse((outside / "unsafe-art-crop.png").exists())
+
     def test_validate_plan_rejects_extra_top_level_and_nested_fields(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
