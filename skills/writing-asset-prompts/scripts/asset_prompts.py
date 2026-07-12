@@ -186,8 +186,16 @@ def validate_background_contract(contract: dict[str, Any]) -> None:
     if not isinstance(candidates, list) or len(candidates) != 6:
         raise AssetPromptError("background contract requires six candidates")
     colors = [item.get("color") for item in candidates if isinstance(item, dict)]
+    candidate_keys = {"color", "minimum_delta_e", "edge_minimum_delta_e", "conflict_ratio", "minimum_required_delta_e", "dominant_minimum_delta_e", "protected_minimum_delta_e", "score", "decision", "reason"}
+    for item in candidates:
+        if not isinstance(item, dict) or set(item) != candidate_keys:
+            raise AssetPromptError("background contract candidate evidence is malformed")
+        for field in candidate_keys - {"color", "decision", "reason"}:
+            if not isinstance(item[field], (int, float)) or isinstance(item[field], bool):
+                raise AssetPromptError("background contract candidate metric must be numeric")
     selected = [item for item in candidates if isinstance(item, dict) and item.get("decision") == "selected"]
-    if len(colors) != 6 or set(colors) != {"#00ff00", "#ff00ff", "#00ffff", "#0000ff", "#ff0000", "#ffff00"} or len(selected) != 1 or selected[0].get("color") != contract.get("selected_color"):
+    palette = {"#00ff00", "#ff00ff", "#00ffff", "#0000ff", "#ff0000", "#ffff00"}
+    if contract.get("selected_color") not in palette or len(colors) != 6 or set(colors) != palette or len(selected) != 1 or selected[0].get("color") != contract.get("selected_color"):
         raise AssetPromptError("background contract candidate semantics are invalid")
 
 
@@ -326,10 +334,6 @@ def validate_plan(plan: dict[str, Any], project_root: Path) -> list[tuple[str, d
                 validate_bbox(asset["source_bbox"], width=screen["width"], height=screen["height"])
             reference = validate_relative_path(asset.get("reference_crop"), prefix=("assets", "refs", screen_id), field="asset.reference_crop")
             if asset["status"] == "confirmed":
-                crop_path = (project_root / ".pixsembly" / reference).resolve()
-                expected_root = (project_root / ".pixsembly/assets/refs" / screen_id).resolve()
-                if not crop_path.is_file() or expected_root not in crop_path.parents:
-                    raise AssetPromptError(f"reference crop not found or unsafe: {reference}")
                 confirmed.append((screen_id, asset))
     return confirmed
 
@@ -370,11 +374,8 @@ def render_prompt(asset: dict[str, Any], screen_id: str, template_dir: Path, key
     return template.format_map(values).rstrip() + "\n"
 
 
-def write_prompts(project_root: Path) -> list[dict[str, Any]]:
+def _write_prompts_open(root: Path, assets_dir: Path, assets_fd: int) -> list[dict[str, Any]]:
     global _EXPECTED_MANIFEST_IDENTITY, _MANIFEST_WRITTEN_IDENTITY
-    root = project_root.expanduser().resolve()
-    assets_dir = root / ".pixsembly/assets"
-    assets_fd = os.open(assets_dir, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
     _PUBLICATION_DIR_FDS.clear()
     _PUBLICATION_DIR_FDS[assets_dir] = os.dup(assets_fd)
     _MANIFEST_WRITTEN_IDENTITY = None
@@ -442,7 +443,7 @@ def write_prompts(project_root: Path) -> list[dict[str, Any]]:
     for artifact_root in artifact_roots:
         if artifact_root.exists():
             preexisting_directories.update({artifact_root.resolve(), *(path.resolve() for path in artifact_root.rglob("*") if path.is_dir())})
-    transaction = Path(tempfile.mkdtemp(prefix=".asset-prompts-txn-", dir=assets_dir))
+    transaction = Path(tempfile.mkdtemp(prefix=".asset-prompts-txn-"))
     staged: list[tuple[Path, Path]] = []
     promoted: list[Path] = []
     try:
@@ -490,11 +491,29 @@ def write_prompts(project_root: Path) -> list[dict[str, Any]]:
                     directory.rmdir()
             if artifact_root.resolve() not in preexisting_directories and not any(artifact_root.iterdir()):
                 artifact_root.rmdir()
-        for fd in set(_PUBLICATION_DIR_FDS.values()) | {assets_fd}:
+        for fd in set(_PUBLICATION_DIR_FDS.values()):
             try: os.close(fd)
             except OSError: pass
         _PUBLICATION_DIR_FDS.clear()
     return records
+
+
+def write_prompts(project_root: Path) -> list[dict[str, Any]]:
+    root = Path(os.path.abspath(project_root.expanduser()))
+    opened: list[int] = []
+    try:
+        root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)); opened.append(root_fd)
+        pixsembly_fd = os.open(".pixsembly", os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0), dir_fd=root_fd); opened.append(pixsembly_fd)
+        assets_fd = os.open("assets", os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0), dir_fd=pixsembly_fd); opened.append(assets_fd)
+        return _write_prompts_open(root, root / ".pixsembly/assets", assets_fd)
+    finally:
+        for fd in reversed(opened):
+            try: os.close(fd)
+            except OSError: pass
+        for fd in set(_PUBLICATION_DIR_FDS.values()):
+            try: os.close(fd)
+            except OSError: pass
+        _PUBLICATION_DIR_FDS.clear()
 
 
 def build_parser() -> argparse.ArgumentParser:

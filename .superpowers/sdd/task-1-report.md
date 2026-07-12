@@ -156,3 +156,37 @@ Negative validation duplicated `#00ff00` and removed `#ff00ff` from an otherwise
 ### Remaining risk assessment
 
 No known Task 1 correctness blocker remains. Later pipeline tasks still need to consume the new manifest record and immutable contract without recomputing selection, as already scoped by the approved design.
+
+## Second review-fix cycle
+
+### RED
+
+```text
+rtk python3 -m unittest tests.test_asset_pipeline.AssetPromptTests.test_pixsembly_ancestor_symlink_is_rejected tests.test_asset_pipeline.AssetPromptTests.test_failed_validation_closes_descriptors_and_clears_publication_state tests.test_asset_pipeline.AssetPromptTests.test_schema_selected_color_is_exact_palette_enum -v
+```
+
+```text
+Ran 3 tests in 0.035s
+FAILED (failures=2, errors=1)
+```
+
+This proved `.pixsembly` ancestor links were followed, validation leaked two descriptors and retained publication state, and `selected_color` lacked an exact palette enum.
+
+### GREEN
+
+```text
+rtk python3 -m unittest tests.test_asset_pipeline tests.test_contracts tests.test_skill_layout -v
+```
+
+```text
+Ran 93 tests in 0.611s
+OK
+```
+
+### Fixes and committed coverage
+
+- Project root is opened first, then `.pixsembly` and `assets` are traversed one component at a time with `O_DIRECTORY|O_NOFOLLOW`; path resolution is no longer used for confinement.
+- A deterministic ancestor-swap test proves publication remains attached to the originally opened `.pixsembly/assets` inode and never writes through the replacement symlink.
+- The outer `finally` now covers every post-root-open operation. Validation, `no_safe_key_color`, schema validation, and transaction-directory creation failures all assert unchanged `/dev/fd` counts and empty publication descriptor state.
+- `selected_color` is an exact six-value enum. Committed negative producer/schema tests cover `#123456`, duplicate/missing palette membership, selected-color mismatch, extra fields, and malformed evidence, while a produced artifact is validated positively.
+- Draft 2020-12 metaschema and produced/negative artifact validation evidence from the prior cycle remains applicable; the stricter enum was included in the final schema exercised by the 93-test suite.

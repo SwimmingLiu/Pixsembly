@@ -9,7 +9,7 @@
     "screen_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"},
     "asset_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"},
     "mode": {"const": "key_color"},
-    "selected_color": {"type": "string", "pattern": "^#[0-9a-f]{6}$"},
+    "selected_color": {"enum": ["#00ff00", "#ff00ff", "#00ffff", "#0000ff", "#ff0000", "#ffff00"]},
     "threshold_delta_e": {"type": "number", "exclusiveMinimum": 0},
     "feather_delta_e": {"type": "number", "minimum": 0},
     "edge_contract": {"type": "integer", "minimum": 0},

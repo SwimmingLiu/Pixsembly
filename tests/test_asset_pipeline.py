@@ -388,7 +388,9 @@ class AssetPromptTests(unittest.TestCase):
             self.prompts.validate_background_contract(contract)
             duplicate = json.loads(json.dumps(contract)); duplicate["candidates"][1]["color"] = duplicate["candidates"][0]["color"]
             mismatch = json.loads(json.dumps(contract)); mismatch["selected_color"] = next(c for c in self.background.PALETTE if c != contract["selected_color"])
-            for invalid in (duplicate, mismatch, {**contract, "unexpected": True}):
+            arbitrary = json.loads(json.dumps(contract)); arbitrary["selected_color"] = "#123456"
+            malformed = json.loads(json.dumps(contract)); malformed["candidates"][0]["minimum_delta_e"] = "far"
+            for invalid in (duplicate, mismatch, arbitrary, malformed, {**contract, "unexpected": True}):
                 with self.assertRaises(self.prompts.AssetPromptError):
                     self.prompts.validate_background_contract(invalid)
 
@@ -431,6 +433,57 @@ class AssetPromptTests(unittest.TestCase):
                 target.unlink(); target.symlink_to(external)
                 self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 1)
                 self.assertFalse((root / ".pixsembly/assets/prompts").exists())
+
+    def test_pixsembly_ancestor_symlink_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+            root = Path(tmp); external = Path(outside); self.write_workspace(external)
+            (root / ".pixsembly").symlink_to(external / ".pixsembly", target_is_directory=True)
+            self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 1)
+            self.assertFalse((external / ".pixsembly/assets/prompts").exists())
+
+    def test_failed_validation_closes_descriptors_and_clears_publication_state(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self.write_workspace(root, approved=False)
+            before = len(list(Path("/dev/fd").iterdir()))
+            self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 1)
+            after = len(list(Path("/dev/fd").iterdir()))
+            self.assertEqual(after, before)
+            self.assertEqual(self.prompts._PUBLICATION_DIR_FDS, {})
+
+    def test_pixsembly_ancestor_swap_publishes_only_to_opened_inode(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+            root = Path(tmp); self.write_workspace(root); external = Path(outside); swapped = False
+            original = self.prompts._confined_regular_bytes
+            def swap_after_open(*args, **kwargs):
+                nonlocal swapped
+                result = original(*args, **kwargs)
+                if not swapped:
+                    (root / ".pixsembly").rename(root / ".pixsembly-opened")
+                    (root / ".pixsembly").symlink_to(external, target_is_directory=True)
+                    swapped = True
+                return result
+            with mock.patch.object(self.prompts, "_confined_regular_bytes", side_effect=swap_after_open):
+                self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 0)
+            self.assertEqual(list(external.rglob("*")), [])
+            self.assertTrue((root / ".pixsembly-opened/assets/prompts/dashboard/glass-orb.md").exists())
+
+    def test_schema_selected_color_is_exact_palette_enum(self):
+        schema = json.loads((ROOT / "schemas/background-contract.schema.json").read_text())
+        self.assertEqual(set(schema["properties"]["selected_color"]["enum"]), set(self.background.PALETTE))
+
+    def test_all_post_open_failures_close_descriptors_and_clear_state(self):
+        failures = (
+            mock.patch.object(self.prompts, "select_key_color", return_value={"status": "no_safe_key_color", "candidates": []}),
+            mock.patch.object(self.prompts, "validate_background_contract", side_effect=self.prompts.AssetPromptError("schema")),
+            mock.patch.object(self.prompts.tempfile, "mkdtemp", side_effect=OSError("mkdtemp")),
+        )
+        for failure in failures:
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp); self.write_workspace(root); before = len(list(Path("/dev/fd").iterdir()))
+                with failure:
+                    self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 1)
+                self.assertEqual(len(list(Path("/dev/fd").iterdir())), before)
+                self.assertEqual(self.prompts._PUBLICATION_DIR_FDS, {})
 
     def test_prompt_contract_publication_rolls_back_both_on_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
