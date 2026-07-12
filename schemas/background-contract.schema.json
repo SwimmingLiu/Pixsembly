@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pixsembly.dev/schemas/background-contract.schema.json",
+  "title": "Pixsembly Background Contract",
+  "type": "object",
+  "required": ["schema_version", "screen_id", "asset_id", "mode", "selected_color", "threshold_delta_e", "feather_delta_e", "edge_contract", "padding", "despill", "material_risks", "candidates", "reference_crop", "reference_checksum", "prompt_path", "prompt_checksum"],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "screen_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"},
+    "asset_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"},
+    "mode": {"const": "key_color"},
+    "selected_color": {"type": "string", "pattern": "^#[0-9a-f]{6}$"},
+    "threshold_delta_e": {"type": "number", "exclusiveMinimum": 0},
+    "feather_delta_e": {"type": "number", "minimum": 0},
+    "edge_contract": {"type": "integer", "minimum": 0},
+    "padding": {"type": "integer", "minimum": 0},
+    "despill": {"type": "boolean"},
+    "material_risks": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "candidates": {
+      "type": "array", "minItems": 6, "maxItems": 6,
+      "items": {
+        "type": "object",
+        "required": ["color", "minimum_delta_e", "edge_minimum_delta_e", "conflict_ratio", "score", "decision", "reason"],
+        "properties": {
+          "color": {"type": "string", "pattern": "^#[0-9a-f]{6}$"},
+          "minimum_delta_e": {"type": "number", "minimum": 0},
+          "edge_minimum_delta_e": {"type": "number", "minimum": 0},
+          "conflict_ratio": {"type": "number", "minimum": 0, "maximum": 1},
+          "score": {"type": "number"},
+          "decision": {"enum": ["selected", "rejected"]},
+          "reason": {"type": "string", "minLength": 1}
+        },
+        "additionalProperties": false
+      }
+    },
+    "reference_crop": {"type": "string", "pattern": "^assets/refs/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+-crop\\.png$"},
+    "reference_checksum": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "prompt_path": {"type": "string", "pattern": "^assets/prompts/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+\\.md$"},
+    "prompt_checksum": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+  },
+  "additionalProperties": false
+}

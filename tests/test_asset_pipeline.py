@@ -15,6 +15,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[1]
 MODULE_PATH = ROOT / "skills/planning-image-assets/scripts/asset_plan.py"
 PROMPT_MODULE_PATH = ROOT / "skills/writing-asset-prompts/scripts/asset_prompts.py"
+BACKGROUND_MODULE_PATH = ROOT / "skills/writing-asset-prompts/scripts/background_contract.py"
 GENERATION_MODULE_PATH = ROOT / "skills/generating-image-assets/scripts/generate_assets.py"
 PREPARATION_MODULE_PATH = ROOT / "skills/preparing-transparent-assets/scripts/prepare_image_asset.py"
 ASSET_FIXTURES = ROOT / "tests/fixtures/assets"
@@ -257,6 +258,12 @@ class AssetPipelineTests(unittest.TestCase):
 class AssetPromptTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        background_spec = importlib.util.spec_from_file_location("background_contract", BACKGROUND_MODULE_PATH)
+        background_module = importlib.util.module_from_spec(background_spec)
+        assert background_spec.loader is not None
+        sys.modules[background_spec.name] = background_module
+        background_spec.loader.exec_module(background_module)
+        cls.background = background_module
         spec = importlib.util.spec_from_file_location("writing_asset_prompts", PROMPT_MODULE_PATH)
         module = importlib.util.module_from_spec(spec)
         assert spec.loader is not None
@@ -270,7 +277,7 @@ class AssetPromptTests(unittest.TestCase):
         refs = assets / "refs/dashboard"
         refs.mkdir(parents=True)
         for asset_id in ("glass-orb", "hero-backdrop", "pending-art", "rejected-art"):
-            (refs / f"{asset_id}-crop.png").write_bytes(b"reference")
+            Image.new("RGB", (8, 8), "#345678").save(refs / f"{asset_id}-crop.png")
         def asset(asset_id: str, status: str, category: str, label: str) -> dict:
             return {
                 "id": asset_id, "label": label, "category": category, "status": status,
@@ -303,6 +310,79 @@ class AssetPromptTests(unittest.TestCase):
         plan_path.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         return plan_path, manifest_path
+
+    def test_background_contract_schema_is_closed_and_requires_checksum_bindings(self):
+        schema = json.loads((ROOT / "schemas/background-contract.schema.json").read_text())
+        self.assertFalse(schema["additionalProperties"])
+        self.assertEqual(set(schema["required"]), set(schema["properties"]))
+        self.assertFalse(schema["properties"]["candidates"]["items"]["additionalProperties"])
+        self.assertEqual(schema["properties"]["reference_checksum"]["pattern"], r"^sha256:[0-9a-f]{64}$")
+        self.assertEqual(schema["properties"]["prompt_checksum"]["pattern"], r"^sha256:[0-9a-f]{64}$")
+
+    def test_key_color_selection_is_deterministic_excludes_white_and_avoids_crop_colors(self):
+        image = Image.open(ASSET_FIXTURES / "key-color-selection.png").convert("RGB")
+        first = self.background.select_key_color(image, ["reflection"])
+        second = self.background.select_key_color(image, ["reflection"])
+        self.assertEqual(first, second)
+        self.assertEqual(first["status"], "selected")
+        self.assertNotEqual(first["selected_color"], "#00ff00")
+        colors = [item["color"] for item in first["candidates"]]
+        self.assertNotIn("#ffffff", colors)
+        self.assertEqual(colors, [item["color"] for item in second["candidates"]])
+        self.assertEqual([item["score"] for item in first["candidates"]], sorted((item["score"] for item in first["candidates"]), reverse=True))
+        green = next(item for item in first["candidates"] if item["color"] == "#00ff00")
+        self.assertEqual(green["decision"], "rejected")
+        self.assertGreater(green["conflict_ratio"], 0)
+
+    def test_key_color_selection_returns_terminal_failure_when_all_candidates_conflict(self):
+        image = Image.new("RGB", (6, 1))
+        image.putdata([(0, 255, 0), (255, 0, 255), (0, 255, 255), (0, 0, 255), (255, 0, 0), (255, 255, 0)])
+        result = self.background.select_key_color(image, [])
+        self.assertEqual(result["status"], "no_safe_key_color")
+        self.assertNotIn("selected_color", result)
+        self.assertTrue(all(item["decision"] == "rejected" for item in result["candidates"]))
+
+    def test_write_prompts_publishes_checksum_bound_immutable_contract(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, manifest_path = self.write_workspace(root)
+            crop = root / ".pixsembly/assets/refs/dashboard/glass-orb-crop.png"
+            Image.open(ASSET_FIXTURES / "key-color-selection.png").save(crop)
+
+            self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 0)
+
+            contract_path = root / ".pixsembly/assets/background-contracts/dashboard/glass-orb.json"
+            contract = json.loads(contract_path.read_text())
+            prompt_path = root / ".pixsembly/assets/prompts/dashboard/glass-orb.md"
+            self.assertEqual(contract["reference_checksum"], "sha256:" + __import__("hashlib").sha256(crop.read_bytes()).hexdigest())
+            self.assertEqual(contract["prompt_checksum"], "sha256:" + __import__("hashlib").sha256(prompt_path.read_bytes()).hexdigest())
+            self.assertIn(contract["selected_color"], prompt_path.read_text())
+            before_contract = contract_path.read_bytes()
+            contract_path.write_text("{}\n")
+            before_manifest = manifest_path.read_bytes()
+            self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 1)
+            self.assertEqual(contract_path.read_text(), "{}\n")
+            self.assertEqual(manifest_path.read_bytes(), before_manifest)
+            self.assertNotEqual(before_contract, contract_path.read_bytes())
+
+    def test_prompt_contract_publication_rolls_back_both_on_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.write_workspace(root)
+            crop = root / ".pixsembly/assets/refs/dashboard/glass-orb-crop.png"
+            Image.open(ASSET_FIXTURES / "key-color-selection.png").save(crop)
+            original = self.prompts.promote_artifact
+            calls = 0
+            def fail_second(staged, destination):
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    raise OSError("publication failed")
+                return original(staged, destination)
+            with mock.patch.object(self.prompts, "promote_artifact", side_effect=fail_second):
+                self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 1)
+            self.assertFalse((root / ".pixsembly/assets/prompts/dashboard/glass-orb.md").exists())
+            self.assertFalse((root / ".pixsembly/assets/background-contracts/dashboard/glass-orb.json").exists())
 
     def test_write_prompts_renders_only_confirmed_assets_and_records_checksums(self):
         with tempfile.TemporaryDirectory() as tmp:

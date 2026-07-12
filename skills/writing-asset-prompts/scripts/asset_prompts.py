@@ -12,11 +12,15 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from PIL import Image
+
+from background_contract import select_key_color
+
 
 SAFE_SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 PLAN_KEYS = {"schema_version", "stage", "status", "review_round", "project_name", "screens"}
 SCREEN_KEYS = {"id", "source_image", "width", "height", "checksum", "assets", "candidate_decisions"}
-ASSET_KEYS = {"id", "label", "category", "status", "directive", "rationale", "storage", "reference_crop", "history", "source_bbox"}
+ASSET_KEYS = {"id", "label", "category", "status", "directive", "rationale", "storage", "reference_crop", "history", "source_bbox", "material_risks"}
 MANIFEST_KEYS = {"schema_version", "stage", "status", "mode", "revision", "inputs", "outputs", "approval", "errors", "created_by"}
 OPAQUE_CATEGORIES = {"full_bleed", "full-bleed", "background_image", "full_bleed_background"}
 CHECKSUM = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -51,6 +55,10 @@ def promote_prompt(staged: Path, destination: Path) -> None:
     staged.replace(destination)
 
 
+def promote_artifact(staged: Path, destination: Path) -> None:
+    promote_prompt(staged, destination)
+
+
 def restore_bytes(path: Path, content: bytes) -> None:
     temporary = path.with_name(f".{path.name}.rollback")
     temporary.write_bytes(content)
@@ -59,6 +67,10 @@ def restore_bytes(path: Path, content: bytes) -> None:
 
 def sha256_text(content: str) -> str:
     return "sha256:" + hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def sha256_file(path: Path) -> str:
+    return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def require_slug(value: Any, field: str) -> str:
@@ -171,7 +183,7 @@ def validate_plan(plan: dict[str, Any], project_root: Path) -> list[tuple[str, d
             require_text(decision["directive"], "candidate_decision.directive")
             validate_history(decision["history"], "candidate_decision.history")
         for asset in screen["assets"]:
-            required_asset = ASSET_KEYS - {"source_bbox"}
+            required_asset = ASSET_KEYS - {"source_bbox", "material_risks"}
             if not isinstance(asset, dict) or not required_asset.issubset(asset) or not set(asset).issubset(ASSET_KEYS):
                 raise AssetPromptError("asset has unsupported fields")
             asset_id = require_slug(asset.get("id"), "asset.id")
@@ -184,6 +196,9 @@ def validate_plan(plan: dict[str, Any], project_root: Path) -> list[tuple[str, d
             require_text(asset.get("category"), "asset.category")
             require_text(asset.get("rationale"), "asset.rationale")
             require_text(asset.get("directive"), "asset.directive")
+            risks = asset.get("material_risks", [])
+            if not isinstance(risks, list) or any(not isinstance(risk, str) or not risk.strip() for risk in risks):
+                raise AssetPromptError("asset.material_risks must be a list of non-empty strings")
             storage = asset.get("storage")
             if not isinstance(storage, dict) or set(storage) != {"final_path"}:
                 raise AssetPromptError("asset.storage must contain only final_path")
@@ -224,12 +239,7 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
         raise AssetPromptError(f"assets manifest requires strict approved_by {expected} approval")
 
 
-def choose_key_color(asset: dict[str, Any]) -> str:
-    text = " ".join((str(asset.get("label", "")), str(asset.get("rationale", "")))).lower()
-    return "#ff00ff" if "green" in text else "#00ff00"
-
-
-def render_prompt(asset: dict[str, Any], screen_id: str, template_dir: Path) -> str:
+def render_prompt(asset: dict[str, Any], screen_id: str, template_dir: Path, key_color: str = "") -> str:
     category = str(asset["category"]).lower()
     opaque = category in OPAQUE_CATEGORIES
     template = (template_dir / ("opaque.md" if opaque else "transparent.md")).read_text(encoding="utf-8")
@@ -237,7 +247,7 @@ def render_prompt(asset: dict[str, Any], screen_id: str, template_dir: Path) -> 
         "asset_id": require_slug(asset["id"], "asset.id"),
         "label": " ".join(require_text(asset["label"], "asset.label").split()),
         "reference_crop": validate_relative_path(asset["reference_crop"], prefix=("assets", "refs", screen_id), field="asset.reference_crop"),
-        "key_color": choose_key_color(asset),
+        "key_color": key_color,
     }
     return template.format_map(values).rstrip() + "\n"
 
@@ -251,36 +261,68 @@ def write_prompts(project_root: Path) -> list[dict[str, Any]]:
     confirmed = validate_plan(plan, root)
     validate_manifest(manifest)
     template_dir = Path(__file__).resolve().parents[1] / "templates"
-    rendered: list[tuple[Path, str, dict[str, Any]]] = []
+    rendered: list[tuple[Path, str, dict[str, Any], Path | None, str | None]] = []
     for screen_id, asset in confirmed:
-        content = render_prompt(asset, screen_id, template_dir)
+        opaque = str(asset["category"]).lower() in OPAQUE_CATEGORIES
+        contract_destination: Path | None = None
+        contract_content: str | None = None
+        key_color = ""
+        reference = assets_dir / Path(asset["reference_crop"]).relative_to("assets")
+        if not opaque:
+            try:
+                with Image.open(reference) as crop:
+                    selection = select_key_color(crop, list(asset.get("material_risks", [])))
+            except OSError as exc:
+                raise AssetPromptError(f"unable to analyze reference crop: {asset['reference_crop']}") from exc
+            if selection["status"] != "selected":
+                raise AssetPromptError(f"no_safe_key_color: {screen_id}/{asset['id']}")
+            key_color = selection["selected_color"]
+        content = render_prompt(asset, screen_id, template_dir, key_color)
         relative = Path("assets/prompts") / screen_id / f"{asset['id']}.md"
         destination = assets_dir / "prompts" / screen_id / f"{asset['id']}.md"
         record = {"kind": "asset_prompt", "status": "completed", "screen_id": screen_id, "asset_id": asset["id"], "path": relative.as_posix(), "checksum": sha256_text(content)}
-        rendered.append((destination, content, record))
-    for destination, content, _ in rendered:
-        if destination.exists() and destination.read_text(encoding="utf-8") != content:
-            raise AssetPromptError(f"refusing to overwrite immutable prompt: {destination}")
-    records = [record for _, _, record in rendered]
+        if not opaque:
+            contract_destination = assets_dir / "background-contracts" / screen_id / f"{asset['id']}.json"
+            contract = {
+                "schema_version": "1.0", "screen_id": screen_id, "asset_id": asset["id"], "mode": "key_color",
+                "selected_color": key_color, "threshold_delta_e": 18.0, "feather_delta_e": 8.0,
+                "edge_contract": 1, "padding": 8, "despill": True,
+                "material_risks": list(asset.get("material_risks", [])), "candidates": selection["candidates"],
+                "reference_crop": asset["reference_crop"], "reference_checksum": sha256_file(reference),
+                "prompt_path": relative.as_posix(), "prompt_checksum": sha256_text(content),
+            }
+            contract_content = json.dumps(contract, ensure_ascii=False, indent=2) + "\n"
+        rendered.append((destination, content, record, contract_destination, contract_content))
+    for destination, content, _, contract_destination, contract_content in rendered:
+        for artifact, expected in ((destination, content), (contract_destination, contract_content)):
+            if artifact is not None and artifact.exists() and artifact.read_text(encoding="utf-8") != expected:
+                raise AssetPromptError(f"refusing to overwrite immutable artifact: {artifact}")
+    records = [record for _, _, record, _, _ in rendered]
     retained = [item for item in manifest["outputs"] if item["kind"] != "asset_prompt"]
     updated = dict(manifest)
     updated["outputs"] = retained + records
     manifest_before = manifest_path.read_bytes()
-    prompts_root = assets_dir / "prompts"
-    preexisting_directories = ({prompts_root.resolve()} | {path.resolve() for path in prompts_root.rglob("*") if path.is_dir()}) if prompts_root.exists() else set()
+    artifact_roots = (assets_dir / "prompts", assets_dir / "background-contracts")
+    preexisting_directories = set()
+    for artifact_root in artifact_roots:
+        if artifact_root.exists():
+            preexisting_directories.update({artifact_root.resolve(), *(path.resolve() for path in artifact_root.rglob("*") if path.is_dir())})
     transaction = Path(tempfile.mkdtemp(prefix=".asset-prompts-txn-", dir=assets_dir))
     staged: list[tuple[Path, Path]] = []
     promoted: list[Path] = []
     try:
-        for index, (destination, content, _) in enumerate(rendered):
-            if destination.exists():
-                continue
-            staged_path = transaction / f"{index}.md"
-            staged_path.write_text(content, encoding="utf-8")
-            staged.append((staged_path, destination))
+        stage_index = 0
+        for destination, content, _, contract_destination, contract_content in rendered:
+            for artifact, expected, suffix in ((destination, content, ".md"), (contract_destination, contract_content, ".json")):
+                if artifact is None or artifact.exists():
+                    continue
+                staged_path = transaction / f"{stage_index}{suffix}"
+                stage_index += 1
+                staged_path.write_text(expected, encoding="utf-8")
+                staged.append((staged_path, artifact))
         for staged_path, destination in staged:
             promoted.append(destination)
-            promote_prompt(staged_path, destination)
+            promote_artifact(staged_path, destination)
         atomic_write(manifest_path, json.dumps(updated, ensure_ascii=False, indent=2) + "\n")
     except Exception:
         for destination in reversed(promoted):
@@ -289,13 +331,15 @@ def write_prompts(project_root: Path) -> list[dict[str, Any]]:
         raise
     finally:
         shutil.rmtree(transaction, ignore_errors=True)
-        if prompts_root.exists():
-            owned_directories = [path for path in prompts_root.rglob("*") if path.is_dir() and path.resolve() not in preexisting_directories]
+        for artifact_root in artifact_roots:
+            if not artifact_root.exists():
+                continue
+            owned_directories = [path for path in artifact_root.rglob("*") if path.is_dir() and path.resolve() not in preexisting_directories]
             for directory in sorted(owned_directories, key=lambda path: len(path.parts), reverse=True):
                 if not any(directory.iterdir()):
                     directory.rmdir()
-            if prompts_root.resolve() not in preexisting_directories and not any(prompts_root.iterdir()):
-                prompts_root.rmdir()
+            if artifact_root.resolve() not in preexisting_directories and not any(artifact_root.iterdir()):
+                artifact_root.rmdir()
     return records
 
 

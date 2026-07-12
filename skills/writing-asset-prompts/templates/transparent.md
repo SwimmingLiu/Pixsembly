@@ -19,6 +19,8 @@ Create one reusable isolated image asset. No surrounding dashboard UI.
 - Render on a perfectly flat solid {key_color} background.
 - Use one uniform {key_color} color with no shadows, gradients, texture, reflections, floor plane, or lighting variation.
 - Do not use {key_color} anywhere in the subject.
+- Do not use any perceptually similar color anywhere in the subject.
+- Keep the complete silhouette clearly separated from {key_color} with sufficient padding.
 
 ## Constraints
 

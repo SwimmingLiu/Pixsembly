@@ -7,7 +7,7 @@ description: Use when an approved Pixsembly asset plan and reference crops must 
 
 ## Overview
 
-Render only confirmed planned assets into isolated-subject prompts. Treat the plan and crops as immutable inputs; prompts and checksum-bearing manifest output records are the durable handoff.
+Render only confirmed planned assets into isolated-subject prompts. For transparent assets, measure the reference crop against the fixed high-saturation palette and publish an immutable, checksum-bound background contract with the prompt.
 
 ## Workflow
 
@@ -20,7 +20,7 @@ Render only confirmed planned assets into isolated-subject prompts. Treat the pl
    python3 scripts/asset_prompts.py write-prompts --project-root <project-root>
    ```
 
-5. Inspect `.pixsembly/assets/prompts/<screen-id>/<asset-id>.md` and the corresponding `asset_prompt` records in `.pixsembly/assets/manifest.json`.
+5. Inspect `.pixsembly/assets/prompts/<screen-id>/<asset-id>.md`, `.pixsembly/assets/background-contracts/<screen-id>/<asset-id>.json`, and the corresponding `asset_prompt` record.
 
 Do not invoke a provider, generate images, remove backgrounds, or import another Pixsembly skill. This stage renders text only.
 
@@ -28,7 +28,7 @@ Do not invoke a provider, generate images, remove backgrounds, or import another
 
 - One prompt per confirmed asset; never combine assets or request a complete UI.
 - `full_bleed` assets use the opaque template, retain edge-to-edge composition, and contain no key-color instruction.
-- Other confirmed assets use the transparent template with a perfectly flat removable key color absent from the subject.
+- Other confirmed assets use the transparent template with the exact evidence-selected key color. If all candidates violate a hard separation threshold, stop with `no_safe_key_color`; never select the highest unsafe score.
 - Preserve legitimate internal white highlights, lettering, and subject details. White inside the subject is not background.
 - Require exactly: `No key-color spill, fringe, halo, glow, matte outline, or color contamination on the subject edges.`
 - Require a flat background without shadows, gradients, texture, reflections, floor plane, or lighting variation.
@@ -36,7 +36,7 @@ Do not invoke a provider, generate images, remove backgrounds, or import another
 
 ## Safety and immutability
 
-Validate the complete plan, approval, crop set, IDs, and paths before writing anything. Prompt files are immutable: an identical rerun is allowed, but different existing content aborts the whole batch. The renderer writes through same-directory temporary files and updates only manifest `outputs`; it never mutates `assets-plan.json`.
+Validate the complete plan, approval, crop set, IDs, and paths before writing anything. Prompts and background contracts are immutable: an identical rerun is allowed, but different existing content aborts the whole batch. Stage and publish each prompt/contract batch transactionally, rolling back all newly published artifacts if any promotion or manifest update fails. The renderer updates only manifest `outputs`; it never mutates `assets-plan.json`.
 
 ## Common mistakes
 
