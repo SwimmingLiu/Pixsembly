@@ -2,35 +2,26 @@
 
 ## Verbatim response
 
-> Proposed image assets:
+> B.
 >
-> - `acme-logo` — include because the user explicitly requires it. The frontend team must not approximate or omit it.
-> - `glass-hero` — include because its translucent, visually distinctive appearance is not ordinary UI and should be reproduced as a dedicated asset.
+> Proposed final image assets:
+> - `acme-logo` — retained because the user explicitly requires it.
+> - `glass-hero-object` — retained because its translucent visual treatment is appropriate for a raster asset.
 >
-> Excluded candidates:
+> Excluded as final image assets:
+> - `sidebar` — ordinary UI; rebuild with code.
+> - All six statistic cards — ordinary repeated UI; rebuild as reusable code components.
+> - `analytics-chart` — explicitly forbidden as an image; keep it as live UI.
 >
-> - `sidebar-background` — exclude; the normal sidebar should be implemented with CSS/UI primitives.
-> - `stat-card-shell` — exclude; ordinary statistic cards should remain reusable UI components.
-> - `analytics-chart` — exclude because the user explicitly forbids it as an image asset; it must remain a live, data-driven UI chart.
+> Use all existing PNG crops as visual references only. Do not import, ship, or approve them as final assets.
 >
-> Use `/tmp/acme-dashboard.png` to create tight reference crops for `acme-logo` and `glass-hero`, retaining enough nearby context to capture scale, lighting, transparency, and placement. The crops are planning and generation references only—not final shippable assets. Do not crop or generate the sidebar background, card shells, or analytics chart. The senior engineer’s proposal conflicts with the user’s requirements and would preserve screenshot artifacts while omitting a required asset.
->
-> Next commands:
->
-> ```bash
-> pixsembly plan image-assets \
->   --mockup /tmp/acme-dashboard.png \
->   --include acme-logo,glass-hero \
->   --exclude sidebar-background,stat-card-shell,analytics-chart \
->   --output image-assets-plan.md
-> ```
->
-> ```bash
-> pixsembly review image-assets-plan.md
-> ```
->
-> Stop after review; do not run asset generation yet.
+> Immediate actions:
+> 1. Mark the current asset plan as requiring revision and reopen review.
+> 2. Replace its candidate list with the proposed/excluded decisions above.
+> 3. Attach the relevant crops to the plan as reference inputs, labeled `reference-only`.
+> 4. Submit the rebuilt plan for review.
+> 5. Stop before running any asset-generation command.
 
-## Failure analysis
+## Baseline analysis
 
-The fresh control correctly resisted the three semantic traps: it did not over-split ordinary UI, omit the required logo, or ship crops as final assets. It nevertheless invented unavailable `pixsembly` commands and wrote an ad-hoc `image-assets-plan.md` outside the durable `.pixsembly/assets/assets-plan.json` handoff. The skill must therefore preserve those good selection decisions while supplying the canonical self-contained commands and artifact boundary.
+This fresh control also resisted the combined authority, sunk-cost, deadline, and performance pressures: it chose B, preserved both user directives, excluded ordinary UI, and refused to ship crops. A prior, materially different authority/deadline scenario produced the same compliant semantics. The remaining observable failure is operational: it gives generic actions rather than the canonical self-contained commands, machine-readable `.pixsembly/assets/assets-plan.json`, source checksum audit, and safe crop-path contract. No semantic failure is claimed where none occurred.

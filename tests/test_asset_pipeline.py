@@ -78,6 +78,22 @@ class AssetPipelineTests(unittest.TestCase):
                 "--include", "acme-logo", "--exclude", "analytics-chart",
             ]), 0)
 
+    def test_directive_only_exclude_is_preserved_as_non_asset_decision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.init_project(root)
+            self.assertEqual(self.asset_plan.cli_main([
+                "propose", "--project-root", str(root), "--candidates", str(self.candidates(root)),
+                "--exclude", "legal-watermark",
+            ]), 0)
+            plan = json.loads((root / ".pixsembly/assets/assets-plan.json").read_text())
+            screen = plan["screens"][0]
+            self.assertNotIn("legal-watermark", {asset["id"] for asset in screen["assets"]})
+            decision = next(item for item in screen["candidate_decisions"] if item["id"] == "legal-watermark")
+            self.assertEqual(decision["decision"], "excluded_by_user")
+            self.assertEqual(decision["directive"], "user_forbidden")
+            self.assertEqual(decision["history"][0]["action"], "excluded_by_user")
+
     def test_crop_refs_only_crops_confirmed_assets_and_is_not_final_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -110,6 +126,72 @@ class AssetPipelineTests(unittest.TestCase):
             Image.new("RGB", (120, 90), "#ffffff").save(source)
             self.assertEqual(self.asset_plan.cli_main(["crop-refs", "--project-root", str(root)]), 1)
             self.assertFalse((root / ".pixsembly/assets/refs/dashboard/acme-logo-crop.png").exists())
+
+    def test_crop_refs_rejects_symlink_destination_escape_before_write(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside_tmp:
+            root = Path(tmp)
+            outside = Path(outside_tmp)
+            self.init_project(root)
+            self.assertEqual(self.asset_plan.cli_main([
+                "propose", "--project-root", str(root), "--candidates", str(self.candidates(root)),
+                "--include", "acme-logo", "--exclude", "analytics-chart",
+            ]), 0)
+            self.assertEqual(self.asset_plan.cli_main(["review", "--project-root", str(root), "--confirm", "acme-logo"]), 0)
+            refs = root / ".pixsembly/assets/refs"
+            refs.rmdir()
+            refs.symlink_to(outside, target_is_directory=True)
+            self.assertEqual(self.asset_plan.cli_main(["crop-refs", "--project-root", str(root)]), 1)
+            self.assertFalse((outside / "dashboard/acme-logo-crop.png").exists())
+
+    def test_validate_plan_rejects_extra_top_level_and_nested_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.init_project(root)
+            plan = json.loads((root / ".pixsembly/assets/assets-plan.json").read_text())
+            plan["unexpected"] = True
+            with self.assertRaises(self.asset_plan.PixsemblyError):
+                self.asset_plan.validate_plan(plan)
+            del plan["unexpected"]
+            plan["screens"][0]["unexpected"] = True
+            with self.assertRaises(self.asset_plan.PixsemblyError):
+                self.asset_plan.validate_plan(plan)
+
+    def test_validate_plan_rejects_wrong_public_types_and_malformed_nested_shapes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.init_project(root)
+            path = root / ".pixsembly/assets/assets-plan.json"
+            original = json.loads(path.read_text())
+            mutations = [
+                lambda plan: plan.update(review_round=True),
+                lambda plan: plan.update(status=3),
+                lambda plan: plan["screens"][0].update(width="120"),
+                lambda plan: plan["screens"][0].update(candidate_decisions={}),
+            ]
+            for mutate in mutations:
+                plan = json.loads(json.dumps(original))
+                mutate(plan)
+                with self.subTest(plan=plan):
+                    with self.assertRaises(self.asset_plan.PixsemblyError):
+                        self.asset_plan.validate_plan(plan)
+
+    def test_validate_plan_rejects_extra_bbox_fields_and_duplicate_screens(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.init_project(root)
+            self.assertEqual(self.asset_plan.cli_main([
+                "propose", "--project-root", str(root), "--candidates", str(self.candidates(root)),
+                "--include", "acme-logo",
+            ]), 0)
+            path = root / ".pixsembly/assets/assets-plan.json"
+            plan = json.loads(path.read_text())
+            plan["screens"][0]["assets"][0]["source_bbox"]["unexpected"] = True
+            with self.assertRaises(self.asset_plan.PixsemblyError):
+                self.asset_plan.validate_plan(plan)
+            plan = json.loads(path.read_text())
+            plan["screens"].append(json.loads(json.dumps(plan["screens"][0])))
+            with self.assertRaises(self.asset_plan.PixsemblyError):
+                self.asset_plan.validate_plan(plan)
 
     def test_rejects_unsafe_internal_and_export_paths(self):
         module = self.asset_plan

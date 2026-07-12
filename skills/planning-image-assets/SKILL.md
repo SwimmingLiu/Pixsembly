@@ -20,7 +20,7 @@ For every AI candidate, apply this order:
 3. Otherwise propose only complex illustrations, photos, logos, textures, or decorative/glass objects.
 4. Exclude cards, shells, backgrounds, buttons, navigation, live charts, and other ordinary UI.
 
-Record both selected and excluded decisions. Never silently discard a user directive.
+Record both selected and excluded decisions. A user exclusion must remain an auditable `excluded_by_user` decision with history even when the AI candidate list omitted that ID; it must not become a generatable asset. Never silently discard a user directive.
 
 ## Workflow
 
@@ -47,6 +47,8 @@ python3 <skill-dir>/scripts/asset_plan.py crop-refs \
 ## Reference crop boundary
 
 Crop only confirmed candidates with valid bounding boxes. Before cropping, verify the original absolute source path, dimensions, and SHA-256 checksum recorded at initialization. A crop is visual evidence for later reconstruction, never a final asset and never a substitute for generation. Do not copy full source mockups into `.pixsembly/`.
+
+Resolve the crop destination and its parents before writing. If any symlink would place it outside the resolved `.pixsembly` root, stop without creating directories or files.
 
 ## Quick reference
 

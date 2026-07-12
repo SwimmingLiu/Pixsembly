@@ -18,6 +18,12 @@ SAFE_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 COMPLEX_CATEGORIES = {"complex_visual", "complex_illustration", "illustration", "photo", "logo", "texture", "decorative_object"}
 ORDINARY_CATEGORIES = {"ordinary_ui", "ui", "card", "button", "background", "chart"}
 REVIEW_STATUSES = {"proposed", "confirmed", "rejected"}
+PLAN_KEYS = {"schema_version", "stage", "status", "review_round", "project_name", "screens"}
+SCREEN_KEYS = {"id", "source_image", "width", "height", "checksum", "assets", "candidate_decisions"}
+ASSET_KEYS = {"id", "label", "category", "status", "directive", "rationale", "storage", "reference_crop", "history", "source_bbox"}
+DECISION_KEYS = {"id", "decision", "directive", "history"}
+HISTORY_KEYS = {"round", "action", "note"}
+BBOX_KEYS = {"x", "y", "width", "height", "purpose"}
 
 
 class PixsemblyError(RuntimeError):
@@ -100,7 +106,7 @@ def image_metadata(path: Path) -> dict[str, Any]:
 
 
 def validate_source_bbox(bbox: Any, *, canvas_width: int, canvas_height: int) -> None:
-    if not isinstance(bbox, dict):
+    if not isinstance(bbox, dict) or not set(bbox).issubset(BBOX_KEYS):
         raise PixsemblyError("source_bbox must be an object")
     fields = ("x", "y", "width", "height")
     if any(not isinstance(bbox.get(field), int) or isinstance(bbox.get(field), bool) for field in fields):
@@ -177,6 +183,8 @@ def normalize_asset(raw: Any, *, screen: dict[str, Any], review_round: int, dire
 
 
 def validate_asset(asset: dict[str, Any], *, screen: dict[str, Any]) -> None:
+    if not isinstance(asset, dict) or not set(asset).issubset(ASSET_KEYS):
+        raise PixsemblyError("asset contains unsupported fields")
     for field in ("id", "label", "category", "status", "directive", "rationale", "storage", "reference_crop", "history"):
         if field not in asset:
             raise PixsemblyError(f"asset missing field: {field}")
@@ -184,6 +192,11 @@ def validate_asset(asset: dict[str, Any], *, screen: dict[str, Any]) -> None:
     asset_id = validate_safe_slug(asset["id"], field_name="asset id")
     if asset["status"] not in REVIEW_STATUSES:
         raise PixsemblyError(f"invalid planning status: {asset['status']}")
+    for field in ("label", "category", "directive", "rationale"):
+        validate_text(asset[field], field_name=f"asset.{field}")
+    if not isinstance(asset["storage"], dict) or set(asset["storage"]) != {"final_path"}:
+        raise PixsemblyError("asset.storage must contain only final_path")
+    validate_history(asset["history"], field_name="asset.history")
     final_path = asset["storage"].get("final_path")
     validate_internal_asset_path(final_path, field_name="storage.final_path", expected_prefix=("assets", "generated", screen_id))
     validate_internal_asset_path(asset["reference_crop"], field_name="reference_crop", expected_prefix=("assets", "refs", screen_id))
@@ -195,19 +208,70 @@ def validate_asset(asset: dict[str, Any], *, screen: dict[str, Any]) -> None:
         raise PixsemblyError("invalid asset id")
 
 
+def validate_history(value: Any, *, field_name: str) -> None:
+    if not isinstance(value, list):
+        raise PixsemblyError(f"{field_name} must be a list")
+    for event in value:
+        if not isinstance(event, dict) or set(event) != HISTORY_KEYS:
+            raise PixsemblyError(f"{field_name} event has invalid fields")
+        if not isinstance(event["round"], int) or isinstance(event["round"], bool) or event["round"] < 1:
+            raise PixsemblyError(f"{field_name}.round must be a positive integer")
+        validate_text(event["action"], field_name=f"{field_name}.action")
+        validate_text(event["note"], field_name=f"{field_name}.note")
+
+
+def validate_candidate_decision(value: Any) -> None:
+    if not isinstance(value, dict) or set(value) != DECISION_KEYS:
+        raise PixsemblyError("candidate decision has invalid fields")
+    validate_safe_slug(value["id"], field_name="candidate decision id")
+    validate_text(value["decision"], field_name="candidate decision.decision")
+    validate_text(value["directive"], field_name="candidate decision.directive")
+    validate_history(value["history"], field_name="candidate decision.history")
+
+
 def validate_plan(plan: dict[str, Any]) -> None:
+    if not isinstance(plan, dict) or set(plan) != PLAN_KEYS:
+        raise PixsemblyError("assets plan must contain exactly the published top-level fields")
     if plan.get("schema_version") != "1.0" or plan.get("stage") != "assets":
         raise PixsemblyError("invalid assets-plan envelope")
+    validate_text(plan.get("status"), field_name="plan.status")
+    validate_text(plan.get("project_name"), field_name="plan.project_name")
+    if not isinstance(plan.get("review_round"), int) or isinstance(plan.get("review_round"), bool) or plan["review_round"] < 1:
+        raise PixsemblyError("plan.review_round must be a positive integer")
     if not isinstance(plan.get("screens"), list) or not plan["screens"]:
         raise PixsemblyError("plan.screens must be non-empty")
     ids: set[str] = set()
+    screen_ids: set[str] = set()
     for screen in plan["screens"]:
+        if not isinstance(screen, dict) or not set(screen).issubset(SCREEN_KEYS):
+            raise PixsemblyError("screen contains unsupported fields")
         for field in ("id", "source_image", "width", "height", "checksum", "assets"):
             if field not in screen:
                 raise PixsemblyError(f"screen missing field: {field}")
-        validate_safe_slug(screen["id"], field_name="screen id")
+        screen_id = validate_safe_slug(screen["id"], field_name="screen id")
+        if screen_id in screen_ids:
+            raise PixsemblyError(f"duplicate screen id: {screen_id}")
+        screen_ids.add(screen_id)
+        if not isinstance(screen["width"], int) or isinstance(screen["width"], bool) or screen["width"] < 1:
+            raise PixsemblyError("screen.width must be a positive integer")
+        if not isinstance(screen["height"], int) or isinstance(screen["height"], bool) or screen["height"] < 1:
+            raise PixsemblyError("screen.height must be a positive integer")
+        validate_text(screen["source_image"], field_name="screen.source_image")
         if not Path(screen["source_image"]).is_absolute():
             raise PixsemblyError("screen.source_image must be an absolute source reference")
+        if not isinstance(screen["checksum"], str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", screen["checksum"]):
+            raise PixsemblyError("screen.checksum must be a sha256 digest")
+        if not isinstance(screen["assets"], list):
+            raise PixsemblyError("screen.assets must be a list")
+        decisions = screen.get("candidate_decisions", [])
+        if not isinstance(decisions, list):
+            raise PixsemblyError("screen.candidate_decisions must be a list")
+        decision_ids: set[str] = set()
+        for decision in decisions:
+            validate_candidate_decision(decision)
+            if decision["id"] in decision_ids:
+                raise PixsemblyError(f"duplicate candidate decision id: {decision['id']}")
+            decision_ids.add(decision["id"])
         for asset in screen["assets"]:
             validate_asset(asset, screen=screen)
             if asset["id"] in ids:
@@ -298,9 +362,21 @@ def command_propose(args: argparse.Namespace) -> int:
             decision, directive = "excluded_ordinary_ui", "ai_candidate"
         else:
             decision, directive = "proposed", "ai_candidate"
-        decisions.append({"id": asset_id, "decision": decision, "directive": directive})
+        decisions.append({
+            "id": asset_id,
+            "decision": decision,
+            "directive": directive,
+            "history": [{"round": plan["review_round"], "action": decision, "note": directive}],
+        })
         if decision == "proposed":
             selected.append(normalize_asset(raw, screen=screen, review_round=plan["review_round"], directive=directive))
+    for asset_id in sorted(excludes - by_id.keys()):
+        decisions.append({
+            "id": asset_id,
+            "decision": "excluded_by_user",
+            "directive": "user_forbidden",
+            "history": [{"round": plan["review_round"], "action": "excluded_by_user", "note": "Directive recorded without an AI candidate."}],
+        })
     screen["assets"] = selected
     screen["candidate_decisions"] = decisions
     plan["status"] = "awaiting_approval"
@@ -343,7 +419,15 @@ def command_crop_refs(args: argparse.Namespace) -> int:
     for screen, asset in work:
         bbox = asset["source_bbox"]
         target = paths.pixsembly_dir / asset["reference_crop"]
+        resolved_root = paths.pixsembly_dir.resolve()
+        resolved_target = target.resolve(strict=False)
+        try:
+            resolved_target.relative_to(resolved_root)
+        except ValueError as exc:
+            raise PixsemblyError(f"reference crop destination escapes .pixsembly: {target}") from exc
         target.parent.mkdir(parents=True, exist_ok=True)
+        if target.resolve(strict=False) != resolved_target:
+            raise PixsemblyError(f"reference crop destination changed during validation: {target}")
         with Image.open(sources[screen["id"]]) as image:
             image.crop((bbox["x"], bbox["y"], bbox["x"] + bbox["width"], bbox["y"] + bbox["height"])).save(target)
     return 0
