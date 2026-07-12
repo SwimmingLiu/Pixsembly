@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.0",
+  "project": {
+    "name": "Acme",
+    "purpose": "Help teams understand live product metrics",
+    "style": "Calm analytics interface using #17212B and #6750A4"
+  },
+  "screens": [{
+    "id": "home",
+    "name": "Home",
+    "viewport": "desktop",
+    "business_goal": "Explain the product and invite a trial",
+    "real_content": {"headline": "Ship clearer analytics", "cta": "Start free"}
+  }],
+  "mode": "interactive",
+  "references": []
+}

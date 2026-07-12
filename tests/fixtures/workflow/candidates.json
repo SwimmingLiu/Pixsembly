@@ -1,0 +1,10 @@
+{
+  "screen_id": "home",
+  "assets": [{
+    "id": "hero-orb",
+    "label": "Analytics orb",
+    "category": "complex_visual",
+    "rationale": "A layered translucent illustration cannot be reproduced faithfully with CSS.",
+    "source_bbox": {"x": 8, "y": 8, "width": 24, "height": 24}
+  }]
+}

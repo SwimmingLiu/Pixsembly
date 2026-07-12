@@ -81,6 +81,29 @@ def validate_manifest(value: dict[str, Any]) -> None:
         raise GenerationError("asset manifest has malformed records")
 
 
+def missing_asset_ids(root: Path, plan: dict[str, Any], manifest: dict[str, Any]) -> list[tuple[str, str]]:
+    """Return confirmed/planned asset identities without a valid persisted raw output."""
+    completed: set[tuple[str, str]] = set()
+    for record in manifest.get("outputs", []):
+        if not isinstance(record, dict) or record.get("kind") not in {"raw_asset", "asset_raw"} or record.get("status") != "completed":
+            continue
+        screen_id, asset_id, relative = record.get("screen_id"), record.get("asset_id"), record.get("path")
+        if not all(isinstance(value, str) for value in (screen_id, asset_id, relative)):
+            continue
+        path = root / ".pixsembly" / relative
+        expected = record.get("checksum")
+        raw_root = (root / ".pixsembly/assets/raw").resolve()
+        if SHA.fullmatch(str(expected)) and path.resolve().is_relative_to(raw_root) and path.is_file() and expected == checksum(path):
+            completed.add((screen_id, asset_id))
+    missing = []
+    for screen in plan.get("screens", []):
+        for asset in screen.get("assets", []):
+            key = (screen.get("id"), asset.get("id"))
+            if all(isinstance(value, str) for value in key) and key not in completed:
+                missing.append(key)
+    return missing
+
+
 def requests_for(root: Path, plan: dict[str, Any], manifest: dict[str, Any]) -> list[dict[str, Any]]:
     try: _PLAN_CONTRACT.validate_plan(plan, root)
     except _PLAN_CONTRACT.AssetPromptError as exc: raise GenerationError(str(exc)) from None
@@ -98,6 +121,7 @@ def requests_for(root: Path, plan: dict[str, Any], manifest: dict[str, Any]) -> 
             key = (str(item.get("screen_id", "dashboard")), str(item.get("asset_id", "")))
             prompt_records[key] = item
     result = []
+    missing = set(missing_asset_ids(root, plan, manifest))
     seen: set[tuple[str, str]] = set()
     for screen in plan["screens"]:
         if not isinstance(screen, dict) or not SAFE.fullmatch(str(screen.get("id", ""))) or not isinstance(screen.get("assets"), list):
@@ -118,6 +142,8 @@ def requests_for(root: Path, plan: dict[str, Any], manifest: dict[str, Any]) -> 
             if key in seen:
                 raise GenerationError("duplicate confirmed asset")
             seen.add(key)
+            if key not in missing:
+                continue
             record = prompt_records.get(key)
             if record is None:
                 # Older prompt writers omitted screen_id; asset ids are globally unique.

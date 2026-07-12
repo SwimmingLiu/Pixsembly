@@ -103,9 +103,9 @@ def next_action(project_root: Path) -> dict[str, str]:
         return invalid
     if design["status"] in {"not_started", "stale", "failed"}:
         return _specialist("writing-design-prompts")
-    if not _output_ready(design, "design_prompt"):
-        return _specialist("writing-design-prompts")
     if not _output_ready(design, "ui_mockup"):
+        if not _output_ready(design, "design_prompt"):
+            return _specialist("writing-design-prompts")
         return _specialist("generating-ui-mockups")
     gate = _approval_gate(design, "design", "request_mockup_approval")
     if gate:
@@ -119,19 +119,27 @@ def next_action(project_root: Path) -> dict[str, str]:
         return invalid
     if assets["status"] in {"not_started", "stale", "failed"}:
         return _specialist("planning-image-assets")
-    if not _output_ready(assets, "asset_plan"):
-        return _specialist("planning-image-assets")
-    gate = _approval_gate(assets, "assets", "request_asset_plan_approval")
-    if gate:
-        return gate
-    if not _output_ready(assets, "asset_prompt"):
-        return _specialist("writing-asset-prompts")
-    if not _output_ready(assets, "raw_asset"):
-        return _specialist("generating-image-assets")
-    if not _output_ready(assets, "prepared_asset"):
-        return _specialist("preparing-transparent-assets")
-
     ui_ir = _manifest(project_root, "ui-ir")
+    ui_ir_ready = (
+        ui_ir is not None
+        and _invalid_manifest("ui-ir", ui_ir) is None
+        and ui_ir["status"] == "completed"
+        and _output_ready(ui_ir, "ui_ir")
+        and _output_ready(ui_ir, "ui_ir_validation")
+    )
+    if not (_output_ready(assets, "prepared_asset") and ui_ir_ready):
+        if not _output_ready(assets, "asset_plan"):
+            return _specialist("planning-image-assets")
+        gate = _approval_gate(assets, "assets", "request_asset_plan_approval")
+        if gate:
+            return gate
+        if not _output_ready(assets, "asset_prompt"):
+            return _specialist("writing-asset-prompts")
+        if not (_output_ready(assets, "raw_asset") or _output_ready(assets, "asset_raw")):
+            return _specialist("generating-image-assets")
+        if not _output_ready(assets, "prepared_asset"):
+            return _specialist("preparing-transparent-assets")
+
     if ui_ir is None:
         return _specialist("extracting-ui-ir")
     invalid = _invalid_manifest("ui-ir", ui_ir)
