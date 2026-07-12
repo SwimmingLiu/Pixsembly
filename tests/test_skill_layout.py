@@ -1,6 +1,8 @@
 import json
+import importlib.util
 import re
 import stat
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -19,6 +21,13 @@ APPROVED_SKILLS = {
     "generating-frontend",
     "verifying-visual-fidelity",
 }
+
+
+def load_verifier():
+    spec = importlib.util.spec_from_file_location("verify_plugin", ROOT / "scripts/verify_plugin.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class SkillLayoutTests(unittest.TestCase):
@@ -64,14 +73,38 @@ class SkillLayoutTests(unittest.TestCase):
                         self.assertTrue(path.stat().st_mode & stat.S_IXUSR, f"CLI script is not executable: {path}")
 
     def test_skills_do_not_import_or_reference_sibling_skill_scripts(self):
-        sibling_path = re.compile(r"(?:\.\./)+(?:[\w-]+/)?scripts/|skills/[\w-]+/scripts/")
+        verifier = load_verifier()
         for name in sorted(APPROVED_SKILLS):
             skill_dir = ROOT / "skills" / name
             for path in sorted(skill_dir.rglob("*")):
                 if path.suffix not in {".py", ".sh"}:
                     continue
                 with self.subTest(skill=name, path=str(path.relative_to(ROOT))):
-                    self.assertIsNone(sibling_path.search(path.read_text(encoding="utf-8")))
+                    self.assertEqual(verifier.sibling_script_references(name, path), [])
+
+    def test_isolation_scanner_rejects_adversarial_python_and_shell_references(self):
+        verifier = load_verifier()
+        cases = {
+            "relative.py": "from pathlib import Path\np = Path('../writing-design-prompts/scripts') / 'tool.py'\n",
+            "absolute.py": "import skills.writing_design_prompts.scripts.tool\np = 'skills/writing-design-prompts/scripts/tool.py'\n",
+            "dynamic.py": "from pathlib import Path\nparts = ('skills', 'writing-design-prompts', 'scripts')\np = Path(*parts)\n",
+            "relative.sh": "#!/bin/sh\npython3 ../../writing-design-prompts/scripts/tool.py\n",
+            "absolute.sh": "#!/bin/sh\nexec skills/writing-design-prompts/scripts/tool.py\n",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for filename, source in cases.items():
+                path = root / filename
+                path.write_text(source, encoding="utf-8")
+                with self.subTest(filename=filename):
+                    self.assertTrue(verifier.sibling_script_references("using-pixsembly", path))
+
+    def test_isolation_scanner_allows_own_scripts_and_shared_schemas(self):
+        verifier = load_verifier()
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "safe.py"
+            path.write_text("from pathlib import Path\np = Path('scripts/tool.py')\ns = Path('../../schemas/ui-ir.schema.json')\n", encoding="utf-8")
+            self.assertEqual(verifier.sibling_script_references("using-pixsembly", path), [])
 
     def test_installation_surface_is_documented_and_verifiable(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
@@ -85,6 +118,10 @@ class SkillLayoutTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertIn(phrase, readme)
         self.assertTrue(contracts.is_file())
+        contract_text = contracts.read_text(encoding="utf-8")
+        self.assertIn(".pixsembly/design/brief.json", contract_text)
+        self.assertIn(".pixsembly/ui-ir/screens/<screen-id>.json", contract_text)
+        self.assertNotIn("and timestamps", contract_text)
         self.assertTrue(verifier.is_file())
         self.assertIn(".superpowers/", ignore)
         self.assertIn(".pixsembly/", ignore)

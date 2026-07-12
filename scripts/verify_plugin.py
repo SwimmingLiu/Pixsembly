@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import ast
 import re
 import stat
 import sys
@@ -25,7 +26,6 @@ APPROVED_SKILLS = {
     "verifying-visual-fidelity",
 }
 SCRIPT_REFERENCE = re.compile(r"(?<![\w/.-])((?:scripts/)?[\w.-]+\.(?:py|sh))(?![\w/.-])")
-SIBLING_SCRIPT = re.compile(r"(?:\.\./)+(?:[\w-]+/)?scripts/|skills/[\w-]+/scripts/")
 
 
 def require(condition: bool, message: str) -> None:
@@ -44,6 +44,45 @@ def parse_frontmatter(path: Path) -> dict[str, str]:
         if separator:
             fields[key.strip()] = value.strip()
     return fields
+
+
+def _normalized_reference(value: str) -> str:
+    return re.sub(r"/+", "/", value.replace("\\", "/").replace(".", "/").replace("_", "-").lower())
+
+
+def _literal_sequences(tree: ast.AST) -> list[str]:
+    values: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            prefix = f"{node.module}." if isinstance(node, ast.ImportFrom) and node.module else ""
+            values.extend(prefix + alias.name for alias in node.names)
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            values.append(node.value)
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set, ast.Call)):
+            elements = node.elts if hasattr(node, "elts") else node.args
+            parts = [item.value for item in elements if isinstance(item, ast.Constant) and isinstance(item.value, str)]
+            if len(parts) >= 2:
+                values.append("/".join(parts))
+    return values
+
+
+def sibling_script_references(owner: str, path: Path) -> list[str]:
+    """Return sibling skill script references in a Python or shell source file."""
+    source = path.read_text(encoding="utf-8")
+    candidates = [source]
+    if path.suffix == ".py":
+        try:
+            candidates.extend(_literal_sequences(ast.parse(source, filename=str(path))))
+        except SyntaxError:
+            pass
+    hits: set[str] = set()
+    for candidate in candidates:
+        normalized = _normalized_reference(candidate)
+        for skill in APPROVED_SKILLS - {owner}:
+            skill_key = skill.lower()
+            if re.search(rf"(?:^|[^a-z0-9-])(?:skills/)?{re.escape(skill_key)}/scripts(?:/|[^a-z0-9-]|$)", normalized):
+                hits.add(skill)
+    return sorted(hits)
 
 
 def verify() -> None:
@@ -77,7 +116,8 @@ def verify() -> None:
             require(bool(script.stat().st_mode & stat.S_IXUSR), f"referenced script is not executable: {script.relative_to(ROOT)}")
         for script in skill_dir.rglob("*"):
             if script.suffix in {".py", ".sh"}:
-                require(not SIBLING_SCRIPT.search(script.read_text(encoding="utf-8")), f"sibling skill script reference: {script.relative_to(ROOT)}")
+                hits = sibling_script_references(name, script)
+                require(not hits, f"sibling skill script reference ({', '.join(hits)}): {script.relative_to(ROOT)}")
                 if script.read_bytes().startswith(b"#!"):
                     require(bool(script.stat().st_mode & stat.S_IXUSR), f"CLI script is not executable: {script.relative_to(ROOT)}")
 

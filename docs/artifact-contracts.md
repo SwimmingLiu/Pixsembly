@@ -5,11 +5,11 @@ Pixsembly stages communicate only through versioned files. Public JSON Schema co
 | Contract | Canonical schema | Typical location | Producer | Consumer |
 |---|---|---|---|---|
 | Stage manifest | `schemas/manifest.schema.json` | `.pixsembly/<stage>/manifest.json` | Every stage | `using-pixsembly` |
-| Design brief | `schemas/design-brief.schema.json` | `.pixsembly/design/design-brief.json` | `writing-design-prompts` | design pipeline |
+| Design brief | `schemas/design-brief.schema.json` | `.pixsembly/design/brief.json` | `writing-design-prompts` | design pipeline |
 | Asset plan | `schemas/assets-plan.schema.json` | `.pixsembly/assets/assets-plan.json` | `planning-image-assets` | asset prompt/generation pipeline |
-| UI IR | `schemas/ui-ir.schema.json` | `.pixsembly/ui-ir/<screen>.json` | `extracting-ui-ir` | validator and frontend generator |
+| UI IR | `schemas/ui-ir.schema.json` | `.pixsembly/ui-ir/screens/<screen-id>.json` | `extracting-ui-ir` | validator and frontend generator |
 
-All public contracts use schema version `1.0`. Manifests record stage, status, mode, revision, inputs, outputs, approval, and timestamps. Paths must remain within the project root; checksums use `sha256:<hex>` and make stale or modified inputs detectable.
+All public contracts use schema version `1.0`. Manifests record stage, status, mode, revision, inputs, outputs, and approval. Paths must remain within the project root; checksums use `sha256:<hex>` and make stale or modified inputs detectable.
 
 ## Approval contract
 
