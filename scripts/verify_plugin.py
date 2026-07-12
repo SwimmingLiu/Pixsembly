@@ -50,19 +50,60 @@ def _normalized_reference(value: str) -> str:
     return re.sub(r"/+", "/", value.replace("\\", "/").replace(".", "/").replace("_", "-").lower())
 
 
-def _literal_sequences(tree: ast.AST) -> list[str]:
+def _static_string(node: ast.AST, bindings: dict[str, str]) -> str | None:
+    """Conservatively resolve string/path-shaped AST without executing it."""
+    if isinstance(node, ast.Constant) and isinstance(node.value, (str, int)):
+        return str(node.value)
+    if isinstance(node, ast.Name):
+        return bindings.get(node.id, f"{{{node.id}}}")
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Div)):
+        left, right = _static_string(node.left, bindings), _static_string(node.right, bindings)
+        if left is None or right is None:
+            return None
+        return left + right if isinstance(node.op, ast.Add) else f"{left}/{right}"
+    if isinstance(node, ast.JoinedStr):
+        parts = [_static_string(value, bindings) for value in node.values]
+        return "".join(part for part in parts if part is not None)
+    if isinstance(node, ast.FormattedValue):
+        return _static_string(node.value, bindings)
+    if isinstance(node, ast.Call):
+        parts = [_static_string(argument, bindings) for argument in node.args]
+        resolved = [part for part in parts if part is not None]
+        return "/".join(resolved) if resolved else None
+    if isinstance(node, ast.Attribute):
+        base = _static_string(node.value, bindings)
+        return f"{base}/{node.attr}" if base is not None else node.attr
+    if isinstance(node, ast.Subscript):
+        base, index = _static_string(node.value, bindings), _static_string(node.slice, bindings)
+        if base is None:
+            return index
+        return f"{base}/[{index or '?'}]"
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+        parts = [_static_string(element, bindings) for element in node.elts]
+        return "/".join(part for part in parts if part is not None)
+    return None
+
+
+def _python_references(tree: ast.AST) -> list[str]:
+    bindings: dict[str, str] = {}
+    assignments = [node for node in ast.walk(tree) if isinstance(node, (ast.Assign, ast.AnnAssign))]
+    for _ in range(3):
+        for assignment in assignments:
+            value = _static_string(assignment.value, bindings) if assignment.value is not None else None
+            targets = assignment.targets if isinstance(assignment, ast.Assign) else [assignment.target]
+            if value is not None:
+                for target in targets:
+                    if isinstance(target, ast.Name):
+                        bindings[target.id] = value
+
     values: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             prefix = f"{node.module}." if isinstance(node, ast.ImportFrom) and node.module else ""
             values.extend(prefix + alias.name for alias in node.names)
-        if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            values.append(node.value)
-        if isinstance(node, (ast.List, ast.Tuple, ast.Set, ast.Call)):
-            elements = node.elts if hasattr(node, "elts") else node.args
-            parts = [item.value for item in elements if isinstance(item, ast.Constant) and isinstance(item.value, str)]
-            if len(parts) >= 2:
-                values.append("/".join(parts))
+        value = _static_string(node, bindings)
+        if value is not None:
+            values.append(value)
     return values
 
 
@@ -72,7 +113,7 @@ def sibling_script_references(owner: str, path: Path) -> list[str]:
     candidates = [source]
     if path.suffix == ".py":
         try:
-            candidates.extend(_literal_sequences(ast.parse(source, filename=str(path))))
+            candidates.extend(_python_references(ast.parse(source, filename=str(path))))
         except SyntaxError:
             pass
     hits: set[str] = set()

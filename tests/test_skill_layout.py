@@ -90,6 +90,11 @@ class SkillLayoutTests(unittest.TestCase):
             "dynamic.py": "from pathlib import Path\nparts = ('skills', 'writing-design-prompts', 'scripts')\np = Path(*parts)\n",
             "relative.sh": "#!/bin/sh\npython3 ../../writing-design-prompts/scripts/tool.py\n",
             "absolute.sh": "#!/bin/sh\nexec skills/writing-design-prompts/scripts/tool.py\n",
+            "path_division.py": "from pathlib import Path\np = Path('skills') / 'writing-design-prompts' / 'scripts' / 'tool.py'\n",
+            "file_parents.py": "from pathlib import Path\np = Path(__file__).parents[2] / 'writing-design-prompts' / 'scripts' / 'tool.py'\n",
+            "constant_concat.py": "OTHER = 'writing-design-prompts'\nBASE = 'skills/' + OTHER\np = BASE + '/scripts/tool.py'\n",
+            "constant_fstring.py": "from pathlib import Path\nOTHER = 'writing-design-prompts'\np = Path(f'skills/{OTHER}/scripts/tool.py')\n",
+            "unresolved_but_explicit.py": "from pathlib import Path\np = unknown / 'writing-design-prompts' / 'scripts' / filename\n",
         }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
