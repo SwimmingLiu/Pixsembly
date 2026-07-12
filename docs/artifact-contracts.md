@@ -1,0 +1,26 @@
+# Pixsembly artifact contracts
+
+Pixsembly stages communicate only through versioned files. Public JSON Schema contracts live in `schemas/`; skill scripts never import scripts from sibling skills.
+
+| Contract | Canonical schema | Typical location | Producer | Consumer |
+|---|---|---|---|---|
+| Stage manifest | `schemas/manifest.schema.json` | `.pixsembly/<stage>/manifest.json` | Every stage | `using-pixsembly` |
+| Design brief | `schemas/design-brief.schema.json` | `.pixsembly/design/design-brief.json` | `writing-design-prompts` | design pipeline |
+| Asset plan | `schemas/assets-plan.schema.json` | `.pixsembly/assets/assets-plan.json` | `planning-image-assets` | asset prompt/generation pipeline |
+| UI IR | `schemas/ui-ir.schema.json` | `.pixsembly/ui-ir/<screen>.json` | `extracting-ui-ir` | validator and frontend generator |
+
+All public contracts use schema version `1.0`. Manifests record stage, status, mode, revision, inputs, outputs, approval, and timestamps. Paths must remain within the project root; checksums use `sha256:<hex>` and make stale or modified inputs detectable.
+
+## Approval contract
+
+The design and asset stages are gates. Interactive mode accepts only `approval.required: true`, `status: approved`, and `approved_by: user`. Explicit automatic mode accepts the same tuple only with `approved_by: automation`. Pending, mismatched, missing, or unnecessary approval values do not cross a gate.
+
+## Artifact ownership
+
+`.pixsembly/` is generated workflow state and may be recreated. Original source mockups stay at user-provided paths; manifests store references and checksums. Generated assets normally go to `assets/generated/<screen>/`. Frontend generation creates new files atomically and overwrites only files whose recorded checksum proves Pixsembly ownership.
+
+Visual verification writes each immutable run below `.pixsembly/verification/runs/<run-id>/`, including comparison metrics, a report, and optional versioned corrections. Consumers reject unsupported versions, unsafe paths, missing files, and checksum mismatches.
+
+## Validation
+
+Run `python3 scripts/verify_plugin.py` to validate the installation surface. Run `python3 -m unittest discover -s tests -v` for producer-consumer compatibility, invalid-input, workflow, image-fixture, adapter, and visual-loop behavior.

@@ -217,3 +217,7 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Pixsembly-generated local workflow and execution state
+.pixsembly/
+.superpowers/
