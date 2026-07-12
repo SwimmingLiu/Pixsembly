@@ -78,6 +78,23 @@ def write_generation_workspace(root: Path) -> Path:
     return write_manifest(root,value)
 
 
+def write_valid_ui_ir(root: Path, *, mode="interactive") -> Path:
+    mockup=root/".pixsembly/design/mockups/home/1.png"; mockup.parent.mkdir(parents=True,exist_ok=True)
+    if not mockup.exists(): shutil.copyfile(FIXTURES/"mockup.png",mockup)
+    ir=root/".pixsembly/ui-ir/screens/home.json"; ir.parent.mkdir(parents=True,exist_ok=True); shutil.copyfile(FIXTURES/"ui-ir.json",ir)
+    result=cli(VALIDATOR,"--project-root",root,"--ui-ir",ir,"--screen-id","home")
+    if result.returncode: raise AssertionError(result.stderr)
+    report=root/".pixsembly/ui-ir/validation/home.json"
+    return write_manifest(root,manifest("ui-ir",[artifact("ui_ir","ui-ir/screens/home.json",ir),artifact("ui_ir_validation","ui-ir/validation/home.json",report)],mode=mode))
+
+
+def write_prepared_assets(root: Path, *, mode="interactive") -> Path:
+    prepared=root/".pixsembly/assets/prepared/home/hero.png"; prepared.parent.mkdir(parents=True,exist_ok=True); shutil.copyfile(FIXTURES/"mockup.png",prepared)
+    value=manifest("assets",[artifact("prepared_asset","assets/prepared/home/hero.png",prepared)],mode=mode,gate=True)
+    value["approval"]={"required":True,"status":"approved","approved_by":"automation" if mode=="automatic" else "user"}
+    return write_manifest(root,value)
+
+
 class EndToEndWorkflowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -108,9 +125,14 @@ class EndToEndWorkflowTests(unittest.TestCase):
                 result=cli(STATE,"automatic",root); self.assertEqual(result.returncode,0,result.stderr)
                 self.assertEqual(json.loads(result.stdout)["approved_by"],"automation")
             for stage,kinds in (("assets",("asset_plan","asset_prompt","raw_asset","prepared_asset")),("ui-ir",("ui_ir","ui_ir_validation")),("frontend",("frontend_source",))):
+                if stage=="ui-ir":
+                    write_valid_ui_ir(root,mode="automatic")
+                    continue
                 outputs=[]
                 for kind in kinds:
-                    p=root/".pixsembly"/stage/f"{kind}.json"; p.parent.mkdir(parents=True,exist_ok=True); p.write_text("{}")
+                    p=root/".pixsembly"/stage/f"{kind}.json"; p.parent.mkdir(parents=True,exist_ok=True)
+                    if kind=="prepared_asset": shutil.copyfile(FIXTURES/"mockup.png",p)
+                    else: p.write_text("{}")
                     outputs.append(artifact(kind,f"{stage}/{kind}.json",p))
                 value=manifest(stage,outputs,mode="automatic"); value["approval"]["approved_by"]="automation"
                 if stage=="assets": value["approval"]={"required":True,"status":"approved","approved_by":"automation"}
@@ -145,15 +167,49 @@ class EndToEndWorkflowTests(unittest.TestCase):
 
     def test_prepared_asset_plus_cli_validated_ui_ir_enters_frontend_but_missing_claim_is_rejected(self):
         with tempfile.TemporaryDirectory() as d:
-            root=Path(d); prepared=root/".pixsembly/assets/prepared/home/hero.png"; prepared.parent.mkdir(parents=True); shutil.copyfile(FIXTURES/"mockup.png",prepared)
-            mockup=root/".pixsembly/design/mockups/home/1.png"; mockup.parent.mkdir(parents=True); shutil.copyfile(FIXTURES/"mockup.png",mockup)
-            ir=root/".pixsembly/ui-ir/screens/home.json"; ir.parent.mkdir(parents=True); shutil.copyfile(FIXTURES/"ui-ir.json",ir)
-            result=cli(VALIDATOR,"--project-root",root,"--ui-ir",ir,"--screen-id","home"); self.assertEqual(result.returncode,0,result.stderr)
-            report=root/".pixsembly/ui-ir/validation/home.json"
-            assets=manifest("assets",[artifact("prepared_asset","assets/prepared/home/hero.png",prepared)],gate=True); assets["approval"]={"required":True,"status":"approved","approved_by":"user"}; write_manifest(root,assets)
-            write_manifest(root,manifest("ui-ir",[artifact("ui_ir","ui-ir/screens/home.json",ir),artifact("ui_ir_validation","ui-ir/validation/home.json",report)]))
+            root=Path(d); write_prepared_assets(root); write_valid_ui_ir(root)
             self.assertEqual(next_action(root)["skill"],"generating-frontend")
+            prepared=root/".pixsembly/assets/prepared/home/hero.png"
             prepared.unlink(); self.assertNotEqual(next_action(root).get("skill"),"generating-frontend")
+
+    def test_arbitrary_frontend_entry_rejects_noncompleted_or_wrongly_approved_manifests(self):
+        cases=(
+            ("assets-status-failed",lambda a,u:a.update(status="failed")),
+            ("assets-status-stale",lambda a,u:a.update(status="stale")),
+            ("assets-status-awaiting",lambda a,u:a.update(status="awaiting_approval")),
+            ("ui-ir-status-failed",lambda a,u:u.update(status="failed")),
+            ("ui-ir-status-stale",lambda a,u:u.update(status="stale")),
+            ("approval-pending",lambda a,u:a.update(approval={"required":True,"status":"pending","approved_by":None})),
+            ("approval-rejected",lambda a,u:a.update(approval={"required":True,"status":"rejected","approved_by":None})),
+            ("interactive-wrong-actor",lambda a,u:a.update(approval={"required":True,"status":"approved","approved_by":"automation"})),
+            ("schema-extra-field",lambda a,u:a.update(unexpected=True)),
+            ("schema-wrong-stage",lambda a,u:a.update(stage="frontend")),
+            ("schema-bad-created-by",lambda a,u:a.update(created_by=7)),
+        )
+        for name,mutate in cases:
+            with self.subTest(name=name),tempfile.TemporaryDirectory() as d:
+                root=Path(d); ap=write_prepared_assets(root); up=write_valid_ui_ir(root)
+                assets=json.loads(ap.read_text()); ui_ir=json.loads(up.read_text()); mutate(assets,ui_ir)
+                ap.write_text(json.dumps(assets)); up.write_text(json.dumps(ui_ir))
+                self.assertNotEqual(next_action(root).get("skill"),"generating-frontend")
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); ap=write_prepared_assets(root,mode="automatic"); write_valid_ui_ir(root,mode="automatic")
+            assets=json.loads(ap.read_text()); assets["approval"]["approved_by"]="user"; ap.write_text(json.dumps(assets))
+            self.assertNotEqual(next_action(root).get("skill"),"generating-frontend")
+
+    def test_sequential_route_revalidates_ui_ir_evidence_before_frontend(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); mockup=root/".pixsembly/design/mockups/home/1.png"; mockup.parent.mkdir(parents=True); shutil.copyfile(FIXTURES/"mockup.png",mockup)
+            prompt=root/".pixsembly/design/prompts/home.md"; prompt.parent.mkdir(parents=True); prompt.write_text("home")
+            design=manifest("design",[artifact("design_prompt","design/prompts/home.md",prompt),artifact("ui_mockup","design/mockups/home/1.png",mockup)],gate=True); design["approval"]={"required":True,"status":"approved","approved_by":"user"}; write_manifest(root,design)
+            assets_path=write_prepared_assets(root); assets=json.loads(assets_path.read_text())
+            for kind in ("asset_plan","asset_prompt","raw_asset"):
+                p=root/".pixsembly/assets"/f"{kind}.json"; p.write_text("{}")
+                assets["outputs"].append(artifact(kind,f"assets/{kind}.json",p))
+            assets_path.write_text(json.dumps(assets)); ui_path=write_valid_ui_ir(root)
+            report=root/".pixsembly/ui-ir/validation/home.json"; value=json.loads(report.read_text()); value["valid"]=False; report.write_text(json.dumps(value))
+            ui=json.loads(ui_path.read_text()); next(item for item in ui["outputs"] if item["kind"]=="ui_ir_validation")["checksum"]=digest(report); ui_path.write_text(json.dumps(ui))
+            self.assertEqual(next_action(root)["skill"],"validating-ui-ir")
 
     def test_verifier_cli_publishes_match_and_shift_corrections_and_routes_public_artifact(self):
         with tempfile.TemporaryDirectory() as d:
@@ -162,7 +218,7 @@ class EndToEndWorkflowTests(unittest.TestCase):
             shifted=cli(VERIFIER,FIXTURES/"mockup.png",ROOT/"tests/fixtures/visual/shifted.png","--output-dir",runs/"shift",cwd=root); self.assertEqual(shifted.returncode,0,shifted.stderr)
             correction=runs/"shift/corrections.json"; self.assertTrue(json.loads(correction.read_text())["styles"])
             # Real completed prerequisite artifacts are persisted before correction routing.
-            for stage,kinds in (("design",("design_prompt","ui_mockup")),("assets",("asset_plan","asset_prompt","raw_asset","prepared_asset")),("ui-ir",("ui_ir","ui_ir_validation")),("frontend",("frontend_source",))):
+            for stage,kinds in (("design",("design_prompt","ui_mockup")),("assets",("asset_plan","asset_prompt","raw_asset","prepared_asset")),("frontend",("frontend_source",))):
                 outs=[]
                 for kind in kinds:
                     p=root/".pixsembly"/stage/f"{kind}.json"; p.parent.mkdir(parents=True,exist_ok=True); p.write_text("{}")
@@ -170,6 +226,7 @@ class EndToEndWorkflowTests(unittest.TestCase):
                 value=manifest(stage,outs)
                 if stage in {"design","assets"}: value["approval"]={"required":True,"status":"approved","approved_by":"user"}
                 write_manifest(root,value)
+            write_valid_ui_ir(root)
             write_manifest(root,manifest("verification",[artifact("visual_corrections","verification/runs/shift/corrections.json",correction,schema_version="1.0")],status="failed"))
             action=next_action(root); self.assertEqual(action["skill"],"generating-frontend"); self.assertEqual(action["correction_file"],".pixsembly/verification/runs/shift/corrections.json")
 

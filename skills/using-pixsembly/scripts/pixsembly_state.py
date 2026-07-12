@@ -30,6 +30,8 @@ def _manifest(project_root: Path, stage: str) -> dict | None:
     value = read_json(path)
     try:
         validate_manifest(value)
+        if value["schema_version"] != "1.0" or value["stage"] != stage:
+            raise ValueError(f"manifest identity does not match stage {stage}")
     except ValueError as error:
         value["__invalid__"] = str(error)
     return value
@@ -68,6 +70,8 @@ def _verified_output(project_root: Path, manifest: dict, kind: str) -> dict | No
 
 
 def _validated_ui_ir_entry(project_root: Path, manifest: dict) -> bool:
+    if manifest["status"] != "completed":
+        return False
     ir = _verified_output(project_root, manifest, "ui_ir")
     validation = _verified_output(project_root, manifest, "ui_ir_validation")
     if ir is None or validation is None:
@@ -78,6 +82,15 @@ def _validated_ui_ir_entry(project_root: Path, manifest: dict) -> bool:
         return False
     ir_path = _artifact_path(project_root, ir["path"])
     return report.get("schema_version") == "1.0" and report.get("valid") is True and report.get("source_checksum") == f"sha256:{sha256_file(ir_path)}"
+
+
+def _approved_assets_entry(manifest: dict) -> bool:
+    expected_actor = "automation" if manifest["mode"] == "automatic" else "user"
+    return manifest["status"] == "completed" and manifest["approval"] == {
+        "required": True,
+        "status": "approved",
+        "approved_by": expected_actor,
+    }
 
 
 def _invalidate_changed_mockup(project_root: Path) -> None:
@@ -190,6 +203,7 @@ def next_action(project_root: Path) -> dict[str, str]:
         and entry_ui_ir is not None
         and _invalid_manifest("assets", entry_assets) is None
         and _invalid_manifest("ui-ir", entry_ui_ir) is None
+        and _approved_assets_entry(entry_assets)
         and _verified_output(project_root, entry_assets, "prepared_asset") is not None
         and _validated_ui_ir_entry(project_root, entry_ui_ir)
     ):
@@ -251,6 +265,8 @@ def next_action(project_root: Path) -> dict[str, str]:
     if not _output_ready(ui_ir, "ui_ir"):
         return _specialist("extracting-ui-ir")
     if not _output_ready(ui_ir, "ui_ir_validation"):
+        return _specialist("validating-ui-ir")
+    if not _validated_ui_ir_entry(project_root, ui_ir):
         return _specialist("validating-ui-ir")
 
     return _route_frontend_and_verification(project_root)

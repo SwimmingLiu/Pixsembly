@@ -76,7 +76,21 @@ def completed_pipeline(root, *, through):
     ]
     by_stage = {}
     for stage, kind in ordered:
-        by_stage.setdefault(stage, []).append(output(kind))
+        if kind == "ui_ir":
+            artifact_path = root / ".pixsembly/ui-ir/screens/home.json"
+            artifact_path.parent.mkdir(parents=True, exist_ok=True)
+            artifact_path.write_text("{}", encoding="utf-8")
+            record = output(kind, "ui-ir/screens/home.json", checksum=f"sha256:{hashlib.sha256(artifact_path.read_bytes()).hexdigest()}")
+        elif kind == "ui_ir_validation":
+            source_path = root / ".pixsembly/ui-ir/screens/home.json"
+            source_checksum = f"sha256:{hashlib.sha256(source_path.read_bytes()).hexdigest()}"
+            artifact_path = root / ".pixsembly/ui-ir/validation/home.json"
+            artifact_path.parent.mkdir(parents=True, exist_ok=True)
+            artifact_path.write_text(json.dumps({"schema_version": "1.0", "valid": True, "source_checksum": source_checksum}), encoding="utf-8")
+            record = output(kind, "ui-ir/validation/home.json", checksum=f"sha256:{hashlib.sha256(artifact_path.read_bytes()).hexdigest()}")
+        else:
+            record = output(kind)
+        by_stage.setdefault(stage, []).append(record)
         value = manifest(stage, outputs=list(by_stage[stage]))
         if "ui_mockup" in {item["kind"] for item in by_stage.get("design", [])} and stage == "design":
             value["approval"] = {"required": True, "status": "approved", "approved_by": "user"}

@@ -71,6 +71,12 @@ def validate_manifest(value: dict) -> None:
     missing = REQUIRED_MANIFEST_FIELDS.difference(value)
     if missing:
         raise ValueError(f"manifest missing required fields: {', '.join(sorted(missing))}")
+    extra = set(value).difference(REQUIRED_MANIFEST_FIELDS)
+    if extra:
+        raise ValueError(f"manifest has unsupported fields: {', '.join(sorted(extra))}")
+    for field in ("schema_version", "stage", "created_by"):
+        if not isinstance(value[field], str):
+            raise ValueError(f"manifest {field} must be a string")
     if value["status"] not in LIFECYCLE_STATES:
         raise ValueError(f"unsupported manifest status: {value['status']!r}")
     if value["mode"] not in MODES:
