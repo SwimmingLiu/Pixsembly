@@ -186,10 +186,31 @@ def validate_background_contract(contract: dict[str, Any]) -> None:
         for field in candidate_keys - {"color", "decision", "reason"}:
             if not isinstance(item[field], (int, float)) or isinstance(item[field], bool):
                 raise AssetPromptError("background contract candidate metric must be numeric")
+        for field in ("minimum_delta_e", "edge_minimum_delta_e", "minimum_required_delta_e", "dominant_minimum_delta_e", "protected_minimum_delta_e"):
+            if not 0 <= item[field] <= 200: raise AssetPromptError("background contract candidate metric is out of bounds")
+        if not 0 <= item["conflict_ratio"] <= 1 or item.get("decision") not in {"selected", "rejected"} or not isinstance(item.get("reason"), str) or not item["reason"].strip():
+            raise AssetPromptError("background contract candidate evidence is malformed")
     selected = [item for item in candidates if isinstance(item, dict) and item.get("decision") == "selected"]
     palette = {"#00ff00", "#ff00ff", "#00ffff", "#0000ff", "#ff0000", "#ffff00"}
     if contract.get("selected_color") not in palette or len(colors) != 6 or set(colors) != palette or len(selected) != 1 or selected[0].get("color") != contract.get("selected_color"):
         raise AssetPromptError("background contract candidate semantics are invalid")
+    for field in ("threshold_delta_e", "feather_delta_e"):
+        if not isinstance(contract.get(field), (int, float)) or isinstance(contract[field], bool) or not 0 <= contract[field] <= 200:
+            raise AssetPromptError("background contract delta is invalid")
+    if contract["threshold_delta_e"] <= 0 or not isinstance(contract.get("edge_contract"), int) or isinstance(contract["edge_contract"], bool) or not 0 <= contract["edge_contract"] <= 64:
+        raise AssetPromptError("background contract edge is invalid")
+    if not isinstance(contract.get("padding"), int) or isinstance(contract["padding"], bool) or not 0 <= contract["padding"] <= 4096 or not isinstance(contract.get("despill"), bool):
+        raise AssetPromptError("background contract processing fields are invalid")
+    risks=contract.get("material_risks")
+    if not isinstance(risks,list) or any(not isinstance(risk,str) or not risk.strip() for risk in risks) or len(set(risks))!=len(risks):
+        raise AssetPromptError("background contract material risks are invalid")
+    screen_id,asset_id=contract.get("screen_id"),contract.get("asset_id")
+    if not isinstance(screen_id,str) or not SAFE_SLUG.fullmatch(screen_id) or not isinstance(asset_id,str) or not SAFE_SLUG.fullmatch(asset_id):
+        raise AssetPromptError("background contract identity is invalid")
+    if contract.get("reference_crop") != f"assets/refs/{screen_id}/{asset_id}-crop.png" or contract.get("prompt_path") != f"assets/prompts/{screen_id}/{asset_id}.md":
+        raise AssetPromptError("background contract paths are invalid")
+    if any(not isinstance(contract.get(field),str) or not CHECKSUM.fullmatch(contract[field]) for field in ("reference_checksum","prompt_checksum")):
+        raise AssetPromptError("background contract checksums are invalid")
 
 
 def require_slug(value: Any, field: str) -> str:

@@ -40,3 +40,11 @@ requires an explicit configured budget and next approved candidate. Start a new
 invocation only after that record exists. `--max-attempts` grants a bounded retry
 budget for provider transport errors, not contract-validation failures. Every
 failure is redacted; never paste credentials into arguments or logs.
+
+Retry authority is a completed manifest output with the exact fields `kind`
+(`background_retry_authorization`), `status` (`approved`), `schema_version`
+(`1.0`), `screen_id`, `asset_id`, `mode`, `actor`, `prior_attempt_count`,
+`prior_contract_checksum`, `approved_next_candidate`, `approved_revision`,
+`additional_attempt_budget`, and `consumed_count`. The actor is `user` in
+interactive mode and `automation` in automatic mode. Consumption is persisted
+before every call; stale, exhausted, duplicated, or replayed authority stops.

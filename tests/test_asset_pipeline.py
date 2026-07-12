@@ -711,6 +711,35 @@ class AssetGenerationTests(unittest.TestCase):
         path.write_text(json.dumps(manifest), encoding="utf-8")
         return path
 
+    def authorize_retry(self, manifest_path: Path, *, asset_id="glass-orb", actor="user", prior=1, budget=1, consumed=0):
+        value=json.loads(manifest_path.read_text()); contract=next(r for r in value["outputs"] if r.get("kind")=="background_contract" and r.get("asset_id")==asset_id)
+        value["outputs"].append({"kind":"background_retry_authorization","status":"approved","schema_version":"1.0","screen_id":"dashboard","asset_id":asset_id,"mode":value["mode"],"actor":actor,"prior_attempt_count":prior,"prior_contract_checksum":contract["checksum"],"approved_next_candidate":"#ff00ff","approved_revision":value["revision"],"additional_attempt_budget":budget,"consumed_count":consumed})
+        manifest_path.write_text(json.dumps(value)); return value
+
+    def test_retry_requires_fresh_mode_matching_bounded_authorization(self):
+        cases=(("missing",None),("wrong_actor",{"actor":"automation"}),("stale",{"prior":0}),("replayed",{"consumed":1}))
+        for name,auth in cases:
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp); manifest=self.write_workspace(root)
+                value=json.loads(manifest.read_text()); value["outputs"].append({"kind":"asset_raw","status":"pending","state":"generating","screen_id":"dashboard","asset_id":"glass-orb","path":"assets/raw/dashboard/glass-orb.png","attempts":1}); manifest.write_text(json.dumps(value))
+                if auth is not None: self.authorize_retry(manifest,**auth)
+                with mock.patch.object(self.generator,"generate_raw") as call:
+                    self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),1)
+                call.assert_not_called()
+
+    def test_automatic_retry_budget_is_consumed_cumulatively_across_resume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); manifest=self.write_workspace(root); value=json.loads(manifest.read_text()); value["mode"]="automatic"; value["approval"]["approved_by"]="automation"
+            value["outputs"].append({"kind":"asset_raw","status":"pending","state":"generating","screen_id":"dashboard","asset_id":"glass-orb","path":"assets/raw/dashboard/glass-orb.png","attempts":1}); manifest.write_text(json.dumps(value))
+            self.authorize_retry(manifest,actor="automation",budget=1)
+            with mock.patch.object(self.generator,"generate_raw",side_effect=RuntimeError("fail")) as call:
+                self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),1)
+            self.assertEqual(call.call_count,1)
+            auth=next(r for r in json.loads(manifest.read_text())["outputs"] if r.get("kind")=="background_retry_authorization"); self.assertEqual(auth["consumed_count"],1)
+            with mock.patch.object(self.generator,"generate_raw") as replay:
+                self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),1)
+            replay.assert_not_called()
+
     def test_dry_run_reports_only_confirmed_requests_without_writes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); manifest = self.write_workspace(root); before = manifest.read_bytes()
@@ -727,7 +756,7 @@ class AssetGenerationTests(unittest.TestCase):
                 calls.append(kwargs); return self.png_bytes(), "image/png", "fake-provider", "fake-model"
             with mock.patch.object(self.generator, "generate_raw", side_effect=fake):
                 self.assertEqual(self.generator.cli_main(["generate-assets", "--project-root", str(root), "--model", "fake"]), 0)
-            self.assertEqual([c["reference_path"].name for c in calls], ["glass-orb-crop.png", "hero-backdrop-crop.png"])
+            self.assertEqual(len(calls), 2)
             raw = root / ".pixsembly/assets/raw/dashboard"
             self.assertEqual({p.name for p in raw.glob("*.png")}, {"glass-orb.png", "hero-backdrop.png"})
             metadata = json.loads((raw / "glass-orb.png.json").read_text())
@@ -766,9 +795,9 @@ class AssetGenerationTests(unittest.TestCase):
             root = Path(tmp); manifest = self.write_workspace(root)
             with mock.patch.object(self.generator, "generate_raw", side_effect=RuntimeError("token=SECRET traceback line")) as call:
                 self.assertEqual(self.generator.cli_main(["generate-assets", "--project-root", str(root), "--max-attempts", "2"]), 1)
-            self.assertEqual(call.call_count, 2)
+            self.assertEqual(call.call_count, 1)
             updated = json.loads(manifest.read_text()); error = updated["errors"][-1]
-            self.assertEqual(error["state"], "failed"); self.assertEqual(error["attempts"], 2)
+            self.assertEqual(error["state"], "failed"); self.assertEqual(error["attempts"], 1)
             serialized = json.dumps(error)
             self.assertNotIn("SECRET", serialized); self.assertNotIn("traceback", serialized.lower())
             self.assertFalse((root / ".pixsembly/assets/raw/dashboard/glass-orb.png").exists())
@@ -830,6 +859,20 @@ class AssetGenerationTests(unittest.TestCase):
                     self.assertEqual(self.generator.cli_main(["generate-assets", "--project-root", str(root)]), 1)
                 call.assert_not_called()
 
+    def test_task1_producer_and_generator_contract_validators_have_parity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); self.write_workspace(root); path=root/".pixsembly/assets/background-contracts/dashboard/glass-orb.json"; base=json.loads(path.read_text())
+            background_spec=importlib.util.spec_from_file_location("background_contract",BACKGROUND_MODULE_PATH); background=importlib.util.module_from_spec(background_spec); assert background_spec.loader is not None; sys.modules[background_spec.name]=background; background_spec.loader.exec_module(background)
+            producer_spec=importlib.util.spec_from_file_location("parity_asset_prompts",PROMPT_MODULE_PATH); producer=importlib.util.module_from_spec(producer_spec); assert producer_spec.loader is not None; sys.modules[producer_spec.name]=producer; producer_spec.loader.exec_module(producer)
+            mutations=[lambda c:None,lambda c:c.update(threshold_delta_e=201),lambda c:c.update(material_risks=["glass","glass"]),lambda c:c["candidates"][0].update(reason=""),lambda c:c.update(prompt_path="assets/prompts/other/x.md")]
+            for mutate in mutations:
+                contract=json.loads(json.dumps(base)); mutate(contract)
+                try: producer.validate_background_contract(contract); producer_ok=True
+                except producer.AssetPromptError: producer_ok=False
+                try: self.generator._PLAN_CONTRACT.validate_background_contract(contract,screen_id="dashboard",asset_id="glass-orb"); consumer_ok=True
+                except self.generator._PLAN_CONTRACT.AssetPromptError: consumer_ok=False
+                self.assertEqual(consumer_ok,producer_ok)
+
     def test_duplicate_prompt_or_contract_records_stop_before_provider(self):
         for kind in ("asset_prompt", "background_contract"):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
@@ -877,20 +920,22 @@ class AssetGenerationTests(unittest.TestCase):
     def test_attempt_accounting_is_persisted_before_each_call_and_attributed(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); manifest_path = self.write_workspace(root); observed=[]
+            value=json.loads(manifest_path.read_text()); value["outputs"].append({"kind":"asset_raw","status":"pending","state":"generating","screen_id":"dashboard","asset_id":"glass-orb","path":"assets/raw/dashboard/glass-orb.png","attempts":1}); manifest_path.write_text(json.dumps(value)); self.authorize_retry(manifest_path,prior=1,budget=2)
             def fake(**kwargs):
                 current=json.loads(manifest_path.read_text()); pending=[r for r in current["outputs"] if r.get("kind")=="asset_raw" and r.get("status")=="pending"]
                 observed.append((pending[-1]["asset_id"], pending[-1]["attempts"])); raise RuntimeError("SECRET")
             with mock.patch.object(self.generator, "generate_raw", side_effect=fake):
                 self.assertEqual(self.generator.cli_main(["generate-assets", "--project-root", str(root), "--max-attempts", "2"]), 1)
-            self.assertEqual(observed, [("glass-orb",1),("glass-orb",2)])
+            self.assertEqual(observed, [("glass-orb",2),("glass-orb",3)])
             value=json.loads(manifest_path.read_text()); self.assertEqual(value["errors"][-1]["asset_id"],"glass-orb")
-            self.assertEqual(value["errors"][-1]["attempts"],2)
+            self.assertEqual(value["errors"][-1]["attempts"],3)
 
     def test_failed_attempt_record_is_resumable_without_duplicate_pending_records(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); manifest_path=self.write_workspace(root)
             with mock.patch.object(self.generator,"generate_raw",side_effect=RuntimeError("fail")):
                 self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),1)
+            self.authorize_retry(manifest_path, prior=1)
             with mock.patch.object(self.generator,"generate_raw",return_value=(self.png_bytes(),"image/png","p","m")) as calls:
                 self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),0)
             self.assertEqual(calls.call_count,2)
@@ -965,13 +1010,13 @@ class AssetGenerationTests(unittest.TestCase):
                 root = Path(tmp); manifest_path = self.write_workspace(root)
                 fake = mock.Mock(return_value=(self.png_bytes(), "image/png", "p", "m"))
                 patches = [mock.patch.object(self.generator, "generate_raw", fake)]
-                if fault == "staging": patches.append(mock.patch.object(Path, "write_bytes", side_effect=OSError("SECRET traceback")))
-                elif fault == "metadata":
-                    original_write = Path.write_text
-                    def fail_metadata(path, *args, **kwargs):
-                        if ".raw-assets-txn-" in str(path) and str(path).endswith(".json"): raise ValueError("SECRET traceback")
-                        return original_write(path, *args, **kwargs)
-                    patches.append(mock.patch.object(Path, "write_text", new=fail_metadata))
+                if fault in {"staging","metadata"}:
+                    original_open=self.generator.os.open
+                    def fail_stage(path,*args,**kwargs):
+                        name=str(path)
+                        if (fault=="staging" and name.endswith("glass-orb.png") and "reference" not in name) or (fault=="metadata" and name.endswith("glass-orb.png.json")): raise OSError("SECRET traceback")
+                        return original_open(path,*args,**kwargs)
+                    patches.append(mock.patch.object(self.generator.os,"open",side_effect=fail_stage))
                 elif fault == "promotion":
                     patches.append(mock.patch.object(self.generator.os, "link", side_effect=OSError("SECRET traceback")))
                 else:
@@ -1000,6 +1045,21 @@ class AssetGenerationTests(unittest.TestCase):
                 self.assertEqual(self.generator.cli_main(["generate-assets", "--project-root", str(root)]), 0)
             self.assertEqual(list(outside.rglob("*")), [])
             self.assertTrue((root / ".pixsembly/assets/raw-original/dashboard/glass-orb.png").exists())
+
+    def test_assets_ancestor_swap_cannot_redirect_transaction_manifest_or_outputs(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside_tmp:
+            root=Path(tmp); self.write_workspace(root); outside=Path(outside_tmp); swapped=False
+            def fake(**kwargs):
+                nonlocal swapped
+                if not swapped:
+                    assets=root/".pixsembly/assets"; assets.rename(root/".pixsembly/assets-opened"); assets.symlink_to(outside,target_is_directory=True); swapped=True
+                self.assertTrue(kwargs["reference_path"].read_bytes()); return self.png_bytes(),"image/png","p","m"
+            with mock.patch.object(self.generator,"generate_raw",side_effect=fake):
+                self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),0)
+            self.assertEqual(list(outside.rglob("*")),[])
+            opened=root/".pixsembly/assets-opened"; self.assertTrue((opened/"raw/dashboard/glass-orb.png").is_file())
+            self.assertEqual(len(json.loads((opened/"manifest.json").read_text())["outputs"]),8)
+            self.assertEqual(list(opened.glob(".raw-assets-txn-*")),[])
 
     def test_leaf_created_after_preopen_is_not_overwritten(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -13,6 +13,8 @@ import sys
 import tempfile
 import io
 import stat
+import secrets
+import contextvars
 from pathlib import Path
 from typing import Any
 from PIL import Image
@@ -36,6 +38,7 @@ _BACKGROUND_VALIDATION = _local_module("pixsembly_asset_background_validation", 
 
 SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 SHA = re.compile(r"^sha256:[0-9a-f]{64}$")
+_ASSETS_FD: contextvars.ContextVar[int | None] = contextvars.ContextVar("generation_assets_fd", default=None)
 
 
 class GenerationError(RuntimeError):
@@ -74,6 +77,29 @@ def nofollow_read(root: Path, relative: str) -> bytes:
         raise GenerationError("unable to safely read required artifact") from exc
     finally:
         for descriptor in reversed(descriptors): os.close(descriptor)
+
+
+def open_assets_fd(root: Path) -> int:
+    current = os.open(root, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        for component in (".pixsembly", "assets"):
+            next_fd = os.open(component, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0), dir_fd=current)
+            os.close(current); current = next_fd
+        return current
+    except Exception:
+        os.close(current); raise
+
+
+def read_at(directory_fd: int, name: str) -> bytes:
+    fd = os.open(name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=directory_fd)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode): raise GenerationError("required input is not regular")
+        chunks=[]
+        while True:
+            chunk=os.read(fd,1024*1024)
+            if not chunk: return b"".join(chunks)
+            chunks.append(chunk)
+    finally: os.close(fd)
 
 
 def read_object_bytes(content: bytes, name: str) -> dict[str, Any]:
@@ -120,6 +146,21 @@ def validate_manifest(value: dict[str, Any]) -> None:
         raise GenerationError("asset manifest approval is required")
     if not isinstance(value.get("outputs"), list) or not isinstance(value.get("errors"), list):
         raise GenerationError("asset manifest has malformed records")
+
+
+def retry_state(manifest: dict[str, Any], job: dict[str, Any]) -> tuple[int, dict[str, Any] | None]:
+    raw = [item for item in manifest["outputs"] if isinstance(item, dict) and item.get("kind") == "asset_raw"
+           and item.get("screen_id") == job["screen_id"] and item.get("asset_id") == job["asset_id"]]
+    prior = max((item.get("attempts", 0) for item in raw if isinstance(item.get("attempts"), int) and not isinstance(item.get("attempts"), bool)), default=0)
+    records = [item for item in manifest["outputs"] if isinstance(item, dict) and item.get("kind") == "background_retry_authorization"
+               and item.get("screen_id") == job["screen_id"] and item.get("asset_id") == job["asset_id"]]
+    if len(records) > 1: raise GenerationError("duplicate retry authorization")
+    if prior == 0: return 0, None
+    if not records: raise GenerationError(f"{job['asset_id']}: fresh retry authorization required")
+    record = records[0]
+    try: _PLAN_CONTRACT.validate_retry_authorization(record,screen_id=job["screen_id"],asset_id=job["asset_id"],mode=manifest["mode"],prior_attempt_count=prior,contract_checksum=job["contract_checksum"],selected_color=job["contract"]["selected_color"],manifest_revision=manifest["revision"])
+    except _PLAN_CONTRACT.AssetPromptError as exc: raise GenerationError(f"{job['asset_id']}: {exc}") from None
+    return prior, record
 
 
 def missing_asset_ids(root: Path, plan: dict[str, Any], manifest: dict[str, Any]) -> list[tuple[str, str]]:
@@ -238,9 +279,19 @@ def requests_for(root: Path, plan: dict[str, Any], manifest: dict[str, Any]) -> 
 
 
 def atomic_manifest(path: Path, value: dict[str, Any]) -> None:
-    temporary = path.with_name("." + path.name + ".tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    temporary.replace(path)
+    assets_fd = _ASSETS_FD.get()
+    content=(json.dumps(value, ensure_ascii=False, indent=2)+"\n").encode("utf-8")
+    if assets_fd is None:
+        temporary = path.with_name("." + path.name + ".tmp"); temporary.write_bytes(content); temporary.replace(path); return
+    temporary=f".manifest.{secrets.token_hex(8)}.tmp"
+    fd=os.open(temporary,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600,dir_fd=assets_fd)
+    try: os.write(fd,content); os.fsync(fd)
+    finally: os.close(fd)
+    try: os.replace(temporary,"manifest.json",src_dir_fd=assets_fd,dst_dir_fd=assets_fd)
+    except Exception:
+        try: os.unlink(temporary,dir_fd=assets_fd)
+        except FileNotFoundError: pass
+        raise
 
 def commit_final_manifest(path: Path, value: dict[str, Any]) -> None:
     atomic_manifest(path, value)
@@ -272,31 +323,38 @@ def run(args: argparse.Namespace) -> int:
     root = Path(args.project_root).expanduser().resolve()
     asset_root = root / ".pixsembly/assets"
     manifest_path = asset_root / "manifest.json"
-    manifest = read_object_bytes(nofollow_read(root, ".pixsembly/assets/manifest.json"), "manifest.json"); validate_manifest(manifest)
-    plan = read_object_bytes(nofollow_read(root, ".pixsembly/assets/assets-plan.json"), "assets-plan.json")
+    assets_fd=open_assets_fd(root); token=_ASSETS_FD.set(assets_fd)
+    manifest = read_object_bytes(read_at(assets_fd,"manifest.json"), "manifest.json"); validate_manifest(manifest)
+    plan = read_object_bytes(read_at(assets_fd,"assets-plan.json"), "assets-plan.json")
     jobs = requests_for(root, plan, manifest)
     if args.dry_run:
         print(json.dumps({"dry_run": True, "requests": [{"screen_id": j["screen_id"], "asset_id": j["asset_id"],
               "prompt": str(j["prompt_path"]), "reference_crop": str(j["reference_path"]), "output": str(j["output"])} for j in jobs]}, indent=2))
-        return 0
+        _ASSETS_FD.reset(token); os.close(assets_fd); return 0
     destination_fds = preopen_destinations(jobs)
     original_manifest = json.loads(json.dumps(manifest))
-    txn = Path(tempfile.mkdtemp(prefix=".raw-assets-txn-", dir=asset_root))
+    txn_name=f".raw-assets-txn-{secrets.token_hex(8)}"; os.mkdir(txn_name,0o700,dir_fd=assets_fd)
+    txn_fd=os.open(txn_name,os.O_RDONLY|os.O_DIRECTORY|getattr(os,"O_NOFOLLOW",0),dir_fd=assets_fd)
+    cleanup_names=[]; held_input_fds=[]
     staged = []
     try:
         for job in jobs:
-            snapshot_dir = txn / f"inputs--{job['screen_id']}--{job['asset_id']}"; snapshot_dir.mkdir()
-            prompt_snapshot = snapshot_dir / job["prompt_path"].name; prompt_snapshot.write_bytes(job["prompt_bytes"])
-            reference_snapshot = snapshot_dir / job["reference_path"].name; reference_snapshot.write_bytes(job["reference_bytes"])
-            job["prompt_snapshot"] = prompt_snapshot; job["reference_snapshot"] = reference_snapshot
+            prior_attempts, authorization = retry_state(manifest, job)
+            reference_name=f"{job['screen_id']}--{job['asset_id']}--reference.png"; cleanup_names.append(reference_name)
+            fd=os.open(reference_name,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o400,dir_fd=txn_fd); os.write(fd,job["reference_bytes"]); os.close(fd)
+            reference_fd=os.open(reference_name,os.O_RDONLY|getattr(os,"O_NOFOLLOW",0),dir_fd=txn_fd); held_input_fds.append(reference_fd)
+            job["reference_snapshot"] = Path(f"/dev/fd/{reference_fd}")
             manifest["outputs"] = [item for item in manifest["outputs"] if not (item.get("kind") == "asset_raw" and item.get("screen_id") == job["screen_id"] and item.get("asset_id") == job["asset_id"] and item.get("status") != "completed")]
             manifest["outputs"].append({"kind": "asset_raw", "status": "pending", "state": "generating",
                 "screen_id": job["screen_id"], "asset_id": job["asset_id"], "path": job["output_rel"], "attempts": 0})
             atomic_manifest(manifest_path, manifest)
             last_error = None
-            for attempt in range(1, args.max_attempts + 1):
+            allowed_attempts = 1 if authorization is None else min(args.max_attempts, authorization["additional_attempt_budget"] - authorization["consumed_count"])
+            for local_attempt in range(1, allowed_attempts + 1):
+                attempt = prior_attempts + local_attempt
                 job["attempts"] = attempt
                 next(item for item in manifest["outputs"] if item.get("kind") == "asset_raw" and item.get("status") == "pending" and item.get("screen_id") == job["screen_id"] and item.get("asset_id") == job["asset_id"])["attempts"] = attempt
+                if authorization is not None: authorization["consumed_count"] += 1
                 atomic_manifest(manifest_path, manifest)
                 try:
                     image, mime, provider, model = generate_raw(prompt=job["prompt_bytes"].decode("utf-8").strip(),
@@ -307,14 +365,15 @@ def run(args: argparse.Namespace) -> int:
                     last_error = "provider request failed (details redacted)"
             else:
                 raise GenerationError(f"{job['asset_id']}: {last_error}")
-            staged_image = txn / f"{job['screen_id']}--{job['asset_id']}.png"; staged_image.write_bytes(image)
+            image_name=f"{job['screen_id']}--{job['asset_id']}.png"; cleanup_names.append(image_name)
+            fd=os.open(image_name,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600,dir_fd=txn_fd); os.write(fd,image); os.close(fd)
             try:
                 with Image.open(io.BytesIO(image)) as raw_image:
                     raw_image.load()
                     validation = _BACKGROUND_VALIDATION.validate_raw_background(raw_image, job["contract"])
             except Exception:
                 raise GenerationError(f"{job['asset_id']}: raw image validation failed") from None
-            raw_checksum = checksum(staged_image)
+            raw_checksum = checksum_bytes(image)
             validation.update({"raw_checksum": raw_checksum, "prompt_checksum": job["prompt_checksum"],
                                "contract_checksum": job["contract_checksum"]})
             if validation["status"] != "passed":
@@ -327,15 +386,16 @@ def run(args: argparse.Namespace) -> int:
                 "background_contract_path": job["contract_path"].relative_to(root / ".pixsembly").as_posix(),
                 "background_contract_checksum": job["contract_checksum"], "background_validation": validation,
                 "output_path": job["output_rel"], "output_checksum": raw_checksum}
-            staged_meta = staged_image.with_suffix(".png.json"); staged_meta.write_text(json.dumps(metadata_value, indent=2) + "\n")
-            staged.append((job, staged_image, staged_meta, metadata_value))
+            meta_name=image_name+".json"; cleanup_names.append(meta_name); meta_bytes=(json.dumps(metadata_value,indent=2)+"\n").encode()
+            fd=os.open(meta_name,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600,dir_fd=txn_fd); os.write(fd,meta_bytes); os.close(fd)
+            staged.append((job, image_name, meta_name, metadata_value))
         promoted: list[tuple[int, str]] = []
-        old_manifest = manifest_path.read_bytes()
+        old_manifest = read_at(assets_fd,"manifest.json")
         try:
             for job, image, meta, value in staged:
-                os.link(image, job["output"].name, dst_dir_fd=job["destination_fd"]); promoted.append((job["destination_fd"], job["output"].name))
+                os.link(image, job["output"].name, src_dir_fd=txn_fd,dst_dir_fd=job["destination_fd"],follow_symlinks=False); promoted.append((job["destination_fd"], job["output"].name))
                 destination_meta = job["output"].with_suffix(".png.json")
-                try: os.link(meta, destination_meta.name, dst_dir_fd=job["destination_fd"])
+                try: os.link(meta, destination_meta.name, src_dir_fd=txn_fd,dst_dir_fd=job["destination_fd"],follow_symlinks=False)
                 except Exception:
                     os.unlink(job["output"].name, dir_fd=job["destination_fd"]); promoted.pop(); raise
                 promoted.append((job["destination_fd"], destination_meta.name))
@@ -348,7 +408,7 @@ def run(args: argparse.Namespace) -> int:
             for fd, name in reversed(promoted):
                 try: os.unlink(name, dir_fd=fd)
                 except FileNotFoundError: pass
-            manifest_path.write_bytes(old_manifest)
+            old_value=read_object_bytes(old_manifest,"manifest.json"); atomic_manifest(manifest_path,old_value)
             raise
         return 0
     except Exception as exc:
@@ -365,9 +425,18 @@ def run(args: argparse.Namespace) -> int:
             pass
         raise GenerationError("asset generation failed (details redacted)") from None
     finally:
-        shutil.rmtree(txn, ignore_errors=True)
+        for fd in held_input_fds:
+            try: os.close(fd)
+            except OSError: pass
+        for name in reversed(cleanup_names):
+            try: os.unlink(name,dir_fd=txn_fd)
+            except FileNotFoundError: pass
+        os.close(txn_fd)
+        try: os.rmdir(txn_name,dir_fd=assets_fd)
+        except FileNotFoundError: pass
         for fd in destination_fds:
             os.close(fd)
+        _ASSETS_FD.reset(token); os.close(assets_fd)
 
 
 def build_parser() -> argparse.ArgumentParser:

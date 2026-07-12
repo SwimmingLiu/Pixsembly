@@ -30,10 +30,32 @@ PALETTE = {"#00ff00", "#ff00ff", "#00ffff", "#0000ff", "#ff0000", "#ffff00"}
 CANDIDATE_KEYS = {"color", "minimum_delta_e", "edge_minimum_delta_e", "conflict_ratio",
     "minimum_required_delta_e", "dominant_minimum_delta_e", "protected_minimum_delta_e",
     "score", "decision", "reason"}
+RETRY_AUTHORIZATION_KEYS = {"kind", "status", "schema_version", "screen_id", "asset_id", "mode", "actor",
+    "prior_attempt_count", "prior_contract_checksum", "approved_next_candidate", "approved_revision",
+    "additional_attempt_budget", "consumed_count"}
 
 
 class AssetPromptError(RuntimeError):
     pass
+
+
+def validate_retry_authorization(value: Any, *, screen_id: str, asset_id: str, mode: str,
+                                 prior_attempt_count: int, contract_checksum: str,
+                                 selected_color: str, manifest_revision: int) -> dict[str, Any]:
+    actor = "user" if mode == "interactive" else "automation"
+    integers = ("prior_attempt_count", "approved_revision", "additional_attempt_budget", "consumed_count")
+    if (not isinstance(value, dict) or set(value) != RETRY_AUTHORIZATION_KEYS
+            or value.get("kind") != "background_retry_authorization" or value.get("status") != "approved"
+            or value.get("schema_version") != "1.0" or value.get("screen_id") != screen_id
+            or value.get("asset_id") != asset_id or value.get("mode") != mode or value.get("actor") != actor
+            or value.get("prior_contract_checksum") != contract_checksum
+            or value.get("approved_next_candidate") != selected_color
+            or any(not isinstance(value.get(field), int) or isinstance(value[field], bool) for field in integers)
+            or value["prior_attempt_count"] != prior_attempt_count or value["approved_revision"] != manifest_revision
+            or value["additional_attempt_budget"] < 1
+            or not 0 <= value["consumed_count"] < value["additional_attempt_budget"]):
+        raise AssetPromptError("retry authorization is stale, malformed, or exhausted")
+    return value
 
 
 def validate_background_contract(value: Any, *, screen_id: str, asset_id: str) -> dict[str, Any]:

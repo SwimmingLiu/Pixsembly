@@ -121,3 +121,29 @@ OK
 - Added a minimum foreground area and connected-component criterion; nearly-all-key images with a speck fail `ambiguous_boundary`.
 - Persisted the current per-asset attempt count before every provider call, retained correct failing-asset attribution, and made interrupted pending records resumable without duplication.
 - Rejects duplicate prompt and background-contract records rather than choosing the last record.
+
+## Second review remediation (2026-07-13)
+
+### RED evidence
+
+```text
+rtk python3 -m unittest tests.test_asset_pipeline.AssetGenerationTests.test_retry_requires_fresh_mode_matching_bounded_authorization tests.test_asset_pipeline.AssetGenerationTests.test_automatic_retry_budget_is_consumed_cumulatively_across_resume -v
+Ran 2 tests in 0.069s
+FAILED (failures=5)
+```
+
+The public CLI spent calls for missing, wrong-actor, stale, and replayed authority, and did not persist authorization consumption.
+
+### GREEN evidence
+
+```text
+rtk python3 -m unittest tests.test_asset_pipeline tests.test_image_providers tests.test_end_to_end tests.test_contracts tests.test_skill_layout -v
+Ran 134 tests in 4.100s
+OK
+```
+
+### Fixes
+
+- Added the exact versioned `background_retry_authorization` manifest-output contract. It binds mode/actor, prior cumulative attempts, contract checksum, next candidate/revision, budget, and consumed count. First generation remains one call even when `--max-attempts` is larger. Every authorized retry is consumed and persisted before the call; missing, stale, wrong-actor, duplicate, exhausted, and replayed authority stops before the provider.
+- Opened the assets directory component-by-component with `O_NOFOLLOW`. Manifest reads, atomic writes, rollback, transaction creation, staging, promotion, and cleanup are descriptor-relative. Provider crop input is a held descriptor path. A deterministic assets-ancestor swap test proves that the attacker directory receives no manifest, transaction, or output writes.
+- Strengthened the Task 1 producer validator and public schema to the consumer's approved bounds, path, risks, evidence, decision, and reason semantics. A shared mutation corpus proves producer/consumer acceptance parity while each Skill remains runtime-isolated.
