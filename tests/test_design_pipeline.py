@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -33,7 +34,7 @@ def valid_brief():
                 "name": "结算",
                 "viewport": "mobile",
                 "business_goal": "让回头客确认订单并快速付款",
-                "content": {
+                "real_content": {
                     "customer": "刘女士",
                     "address": "梧桐路 88 号 2 栋 602",
                     "delivery_slot": "今天 18:30–19:00",
@@ -63,6 +64,90 @@ class DesignPipelineTests(unittest.TestCase):
                 del value[field]
                 with self.assertRaisesRegex(ValueError, field):
                     module.validate_brief(value)
+
+    def test_validate_brief_requires_version_and_semantic_project_fields(self):
+        module = load_module()
+        value = valid_brief()
+        value["schema_version"] = "2.0"
+        with self.assertRaisesRegex(ValueError, "schema_version"):
+            module.validate_brief(value)
+        for field in ("name", "purpose", "style"):
+            with self.subTest(field=field):
+                value = valid_brief()
+                del value["project"][field]
+                with self.assertRaisesRegex(ValueError, f"project.{field}"):
+                    module.validate_brief(value)
+        value = valid_brief()
+        value["project"]["style"] = "warm green"
+        with self.assertRaisesRegex(ValueError, "project.style.*HEX"):
+            module.validate_brief(value)
+
+    def test_validate_brief_requires_semantic_screen_fields_and_real_content(self):
+        module = load_module()
+        for field in ("id", "viewport", "business_goal", "real_content"):
+            with self.subTest(field=field):
+                value = valid_brief()
+                del value["screens"][0][field]
+                with self.assertRaisesRegex(ValueError, re.escape(f"screens[0].{field}")):
+                    module.validate_brief(value)
+        value = valid_brief()
+        value["screens"][0]["real_content"] = {"customer": "TBD"}
+        with self.assertRaisesRegex(ValueError, re.escape("screens[0].real_content")):
+            module.validate_brief(value)
+
+    def test_validate_brief_requires_stable_reference_identity_and_protection(self):
+        module = load_module()
+        for field in ("id", "path", "protected_regions"):
+            with self.subTest(field=field):
+                value = valid_brief()
+                del value["references"][0][field]
+                with self.assertRaisesRegex(ValueError, re.escape(f"references[0].{field}")):
+                    module.validate_brief(value)
+        value = valid_brief()
+        value["references"][0]["path"] = "../outside.png"
+        with self.assertRaisesRegex(ValueError, re.escape("references[0].path")):
+            module.validate_brief(value)
+        value = valid_brief()
+        value["references"][0]["protected_regions"] = []
+        with self.assertRaisesRegex(ValueError, re.escape("references[0].protected_regions")):
+            module.validate_brief(value)
+        value = valid_brief()
+        value["references"][0]["protected_regions"] = ["none"]
+        module.validate_brief(value)
+        value["references"].append(dict(value["references"][0]))
+        with self.assertRaisesRegex(ValueError, re.escape("references[1].id")):
+            module.validate_brief(value)
+
+    def test_validate_brief_rejects_layout_directives_with_field_path(self):
+        module = load_module()
+        cases = (
+            ("project.purpose", lambda value: value["project"].update(purpose="Place CTA at x=20, y=40")),
+            ("project.style", lambda value: value["project"].update(style="#176B3A with 16px padding")),
+            ("screens[0].business_goal", lambda value: value["screens"][0].update(business_goal="Use absolute positioning")),
+            ("screens[0].real_content.total", lambda value: value["screens"][0]["real_content"].update(total="grid-column: 1 / 3")),
+            ("screens[0].real_content.<key:16px label>", lambda value: value["screens"][0].update(real_content={"16px label": "刘女士"})),
+            ("references[0].protected_regions[0]", lambda value: value["references"][0]["protected_regions"].__setitem__(0, "fixed at coordinates (2, 4)")),
+        )
+        for path, mutate in cases:
+            with self.subTest(path=path):
+                value = valid_brief()
+                mutate(value)
+                with self.assertRaisesRegex(ValueError, re.escape(path)):
+                    module.validate_brief(value)
+
+    def test_init_rejects_incomplete_brief_without_persisting_file(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            project = Path(temporary)
+            requirement = project / "requirement.json"
+            value = valid_brief()
+            del value["project"]["purpose"]
+            requirement.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), "init", str(requirement), "--project-root", str(project)],
+                text=True, capture_output=True, check=False,
+            )
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse((project / ".pixsembly/design/brief.json").exists())
 
     def test_validate_brief_rejects_unsafe_screen_ids(self):
         module = load_module()
@@ -96,7 +181,7 @@ class DesignPipelineTests(unittest.TestCase):
     def test_renderer_rejects_placeholder_only_content(self):
         module = load_module()
         brief = valid_brief()
-        brief["screens"][0]["content"] = {
+        brief["screens"][0]["real_content"] = {
             "customer": "[姓名]",
             "address": "TBD",
         }

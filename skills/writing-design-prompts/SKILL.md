@@ -25,11 +25,13 @@ If step 2 finds missing information, stop and ask the concise questions. A parti
 | Field | Required meaning |
 |---|---|
 | `project` | Name, business purpose, and visual style containing six-digit HEX colors |
-| `screens` | Safe lowercase IDs plus viewport, business goal, and real display content |
+| `screens` | Safe lowercase IDs plus viewport, business goal, and nonempty `real_content` |
 | `mode` | `interactive` or `automatic` |
-| `references` | Reference identity/path and explicit `protected_regions` |
+| `references` | Stable ID, safe project-relative path, and nonempty `protected_regions`; use `["none"]` when explicitly unprotected |
 
 Use concrete, plausible examples such as a person's name, product and quantity, address, delivery time, payment descriptor, and formatted total. Values like `TBD`, `[商品名]`, `Lorem ipsum`, or “示例内容” are not real content.
+
+Validation rejects pixel units (`px`), coordinates, absolute positioning, and explicit grid row/column/layout specifications in any prompt-bound free text. The error names the offending brief field. Viewport metadata remains structural and may contain dimensions.
 
 ## Prompt contract
 
@@ -46,7 +48,7 @@ Describe hierarchy, grouping, emphasis, tone, and relationships. Do not prescrib
 
 - Brief exists before any prompt.
 - Screen IDs match `^[a-z0-9][a-z0-9-]*$`.
-- No placeholders or invented business meaning.
+- Nonempty `real_content` has no placeholders or invented business meaning.
 - Reference protection appears before creative freedom.
 - Style uses six-digit HEX colors.
 - Prompt length is at most 800 characters.
