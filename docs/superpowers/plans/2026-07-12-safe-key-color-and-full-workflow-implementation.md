@@ -223,7 +223,7 @@
 
   Run: `rtk python3 scripts/run_full_skill_case.py --output /tmp/pixsembly-aurora-case`
 
-  Expected: final report has `status: passed`, `skills_verified: 11`, `provider_calls: 1`.
+  Expected: final report has `status: passed`, `skills_verified: 11`, and explicit provider accounting of `provider_calls_total: 2`, `asset_provider_calls: 1`, `mockup_provider_calls: 1`, and `resume_provider_calls: 0`. The exactly-one constraint applies to the successful asset-generation path; the separately user-approved mockup-generation stage accounts for the other provider call in the complete workflow.
 
   Run: `rtk python3 -m unittest tests.test_full_skill_case tests.test_end_to_end -v`
 

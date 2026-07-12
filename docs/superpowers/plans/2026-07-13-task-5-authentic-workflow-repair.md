@@ -12,8 +12,9 @@
 
 - No paid provider or non-loopback socket.
 - No runner-written owner artifact or completed stage manifest.
-- Every ledger claim includes command, exit code, and an immediate checksum-valid snapshot of each changed owner output.
-- Output setup accepts only a nonexistent or empty real directory, rejects symlink ancestors and all nonempty directories, and never recursively deletes output.
+- Runner inputs have a separate orchestration ledger; every specialist ledger claim includes command, exit code, an explicit canonical expected-output set, and an immediate checksum-valid snapshot of changed owner outputs only.
+- Output setup uses held no-follow directory descriptors, accepts only a nonexistent or empty real directory, permits only the verified root-owned macOS `/tmp -> private/tmp` alias, rejects other symlink ancestors and all nonempty directories, and never recursively deletes output.
+- Chrome runs behind a loopback deny proxy under an OS network sandbox. The report claims zero successful external connections and explicitly records all OS-blocked attempts and negative errors from the real netlog.
 - Provider accounting is derived from traffic: exactly two calls total (one mockup and one asset), with zero calls on asset resume.
 
 ---

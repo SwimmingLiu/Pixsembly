@@ -10,6 +10,7 @@ import unittest
 import importlib.util
 import ipaddress
 import re
+from unittest import mock
 from urllib.parse import urlparse
 from pathlib import Path
 
@@ -65,6 +66,45 @@ class FullSkillCaseTests(unittest.TestCase):
         runner = importlib.util.module_from_spec(spec); assert spec.loader is not None; spec.loader.exec_module(runner)
         with self.assertRaisesRegex(RuntimeError, "non-loopback"):
             runner.audit_chrome_netlog({"events": [{"params": {"remote_endpoint": "203.0.113.1:443"}}]})
+        real_netlog = json.loads((ROOT / "tests/fixtures/chrome-netlog-external-ipv6.json").read_text())
+        self.assertEqual(runner.audit_chrome_netlog(real_netlog), [
+            {"address": "[2001:4860:4860::8888]:443", "net_error": -102, "blocked_by": "os_network_sandbox"}
+        ])
+
+    @unittest.skipUnless(Path("/usr/bin/sandbox-exec").is_file(), "requires macOS sandbox-exec")
+    def test_chrome_sandbox_denies_external_socket(self):
+        spec = importlib.util.spec_from_file_location("case_runner_sandbox", RUNNER)
+        runner = importlib.util.module_from_spec(spec); assert spec.loader is not None; spec.loader.exec_module(runner)
+        result = subprocess.run(["/usr/bin/sandbox-exec", "-p", runner.CHROME_SANDBOX_PROFILE, sys.executable,
+            "-c", "import socket; socket.create_connection(('2001:4860:4860::8888',443),.2)"], text=True, capture_output=True)
+        self.assertNotEqual(result.returncode, 0); self.assertIn("Operation not permitted", result.stderr)
+
+    @unittest.skipUnless(Path("/tmp").exists(), "requires /tmp")
+    def test_trusted_tmp_alias_is_accepted_but_other_symlink_ancestors_are_rejected(self):
+        output = Path(f"/tmp/pixsembly-aurora-case-{os.getpid()}")
+        try:
+            result, report = self.run_case(output)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(report["provider_accounting"]["provider_calls_total"], 2)
+        finally:
+            # The runner never cleans; this test owns this unique output.
+            if output.exists(): import shutil; shutil.rmtree(output.resolve())
+
+    def test_output_ancestor_swap_cannot_create_in_victim(self):
+        spec = importlib.util.spec_from_file_location("case_runner_swap", RUNNER)
+        runner = importlib.util.module_from_spec(spec); assert spec.loader is not None; spec.loader.exec_module(runner)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve(); safe = root / "safe"; safe.mkdir(); moved = root / "moved"; victim = root / "victim"; victim.mkdir()
+            real_open = runner.os.open; swapped = False
+            def racing_open(path, flags, *args, **kwargs):
+                nonlocal swapped
+                fd = real_open(path, flags, *args, **kwargs)
+                if path == "safe" and kwargs.get("dir_fd") is not None and not swapped:
+                    safe.rename(moved); safe.symlink_to(victim, target_is_directory=True); swapped = True
+                return fd
+            with mock.patch.object(runner.os, "open", side_effect=racing_open):
+                with self.assertRaises(RuntimeError): runner.prepare_output(safe / "case")
+            self.assertEqual(list(victim.iterdir()), [])
 
     def test_authentic_case_has_command_provenance_and_independently_valid_artifacts(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -72,16 +112,21 @@ class FullSkillCaseTests(unittest.TestCase):
             result, report = self.run_case(output)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual({entry["skill"] for entry in report["ledger"]}, {
+                "orchestration-input",
                 "using-pixsembly", "writing-design-prompts", "generating-ui-mockups",
                 "planning-image-assets", "writing-asset-prompts", "generating-image-assets",
                 "preparing-transparent-assets", "extracting-ui-ir", "validating-ui-ir",
                 "generating-frontend", "verifying-visual-fidelity"})
             for entry in report["ledger"]:
+                if entry["skill"] == "orchestration-input":
+                    self.assertTrue(entry["artifacts"])
+                    continue
                 self.assertTrue(entry["commands"])
                 for command in entry["commands"]:
                     self.assertEqual(command["exit_code"], 0)
                     self.assertTrue(command["argv"])
                     for produced in command["produced"]:
+                        self.assertNotIn(produced["path"], {"requirement.json", "candidates.json", "shift-input.json", "ui-ir-candidate.json", ".pixsembly-aurora-case-owned"})
                         snapshot = output / produced["snapshot_path"]
                         self.assertTrue(snapshot.is_file())
                         self.assertEqual(produced["snapshot_checksum"], "sha256:" + hashlib.sha256(snapshot.read_bytes()).hexdigest())
@@ -98,6 +143,10 @@ class FullSkillCaseTests(unittest.TestCase):
             accounting = report["provider_accounting"]
             self.assertEqual(accounting, {"provider_calls_total": 2, "asset_provider_calls": 1,
                                           "mockup_provider_calls": 1, "resume_provider_calls": 0})
+            self.assertTrue(report["network_accounting"]["sandbox_enforced"])
+            self.assertEqual(report["network_accounting"]["successful_external_connections"], 0)
+            for attempt in report["network_accounting"]["blocked_external_attempts"]:
+                self.assertLess(attempt["net_error"], 0)
             self.assertEqual(json.loads((output / ".pixsembly/design/manifest.json").read_text())["approval"]["approved_by"], "user")
             self.assertEqual(json.loads((output / ".pixsembly/assets/manifest.json").read_text())["approval"]["approved_by"], "automation")
             contract_spec = importlib.util.spec_from_file_location("case_contracts", ROOT / "scripts/pixsembly_contracts.py")

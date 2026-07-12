@@ -1,0 +1,22 @@
+{
+  "constants": {"logFormatVersion": 1},
+  "events": [
+    {
+      "params": {
+        "address": "[2001:4860:4860::8888]:443",
+        "source_dependency": {"id": 17, "type": 5}
+      },
+      "phase": 0,
+      "source": {"id": 18, "start_time": "1", "type": 6},
+      "time": "2",
+      "type": 99
+    },
+    {
+      "params": {"net_error": -102},
+      "phase": 2,
+      "source": {"id": 18, "start_time": "1", "type": 6},
+      "time": "3",
+      "type": 99
+    }
+  ]
+}
