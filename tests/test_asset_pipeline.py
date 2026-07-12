@@ -83,6 +83,23 @@ class AssetPipelineTests(unittest.TestCase):
             self.assertEqual(decisions["analytics-chart"]["decision"], "excluded_by_user")
             self.assertEqual(decisions["sidebar-background"]["decision"], "excluded_ordinary_ui")
 
+    def test_planner_carries_transparency_intent_and_material_risks_and_publishes_gate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self.init_project(root)
+            candidates = json.loads(self.candidates(root).read_text())
+            candidates["assets"][2].update(needs_transparency=True, material_risks=["glow"])
+            path = root / "candidates.json"; path.write_text(json.dumps(candidates))
+            self.assertEqual(self.asset_plan.cli_main(["propose", "--project-root", str(root), "--candidates", str(path), "--include", "acme-logo"]), 0)
+            self.assertEqual(self.asset_plan.cli_main(["review", "--project-root", str(root), "--confirm", "acme-logo"]), 0)
+            plan = json.loads((root / ".pixsembly/assets/assets-plan.json").read_text())
+            asset = next(item for item in plan["screens"][0]["assets"] if item["id"] == "acme-logo")
+            self.assertEqual(asset["material_risks"], ["glow"])
+            self.assertTrue(asset["needs_transparency"])
+            manifest = json.loads((root / ".pixsembly/assets/manifest.json").read_text())
+            self.assertEqual(manifest["status"], "awaiting_approval")
+            self.assertEqual(manifest["approval"]["status"], "pending")
+            self.assertEqual(manifest["outputs"][0]["checksum"], self.asset_plan.sha256_file(root / ".pixsembly/assets/assets-plan.json"))
+
     def test_import_alias_preserves_explicit_directives(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -348,6 +365,15 @@ class AssetPromptTests(unittest.TestCase):
         self.assertEqual(result["status"], "no_safe_key_color")
         self.assertNotIn("selected_color", result)
         self.assertTrue(all(item["decision"] == "rejected" for item in result["candidates"]))
+
+    def test_public_key_color_choice_selects_only_measured_safe_candidate(self):
+        selection = self.background.select_key_color(Image.new("RGB", (8, 8), "#123456"), [])
+        chosen = self.prompts.apply_key_color_choice(selection, "#ff00ff")
+        self.assertEqual(chosen["selected_color"], "#ff00ff")
+        self.assertEqual([item["color"] for item in chosen["candidates"] if item["decision"] == "selected"], ["#ff00ff"])
+        unsafe = self.background.select_key_color(Image.new("RGB", (8, 8), "#ff00ff"), [])
+        with self.assertRaises(self.prompts.AssetPromptError):
+            self.prompts.apply_key_color_choice(unsafe, "#ff00ff")
 
     def test_write_prompts_publishes_checksum_bound_immutable_contract(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1932,6 +1958,17 @@ class TransparentPreparationTests(unittest.TestCase):
 
             self.assertFalse((root / ".pixsembly/assets/prepared").exists())
             self.assertEqual(manifest_path.read_bytes(), before)
+
+    def test_key_color_strategy_is_derived_from_approved_contract_when_plan_has_none(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.write_workspace(root, [("glass-orb", "key_color")])
+            plan_path = root / ".pixsembly/assets/assets-plan.json"
+            plan = json.loads(plan_path.read_text()); del plan["screens"][0]["assets"][0]["background_strategy"]
+            plan_path.write_text(json.dumps(plan))
+            self.assertEqual(self.preparer.cli_main(["prepare-assets", "--project-root", str(root)]), 0)
+            metadata = json.loads((root / ".pixsembly/assets/prepared/dashboard/glass-orb.png.json").read_text())
+            self.assertEqual(metadata["background_strategy"]["mode"], "key_color")
 
     def test_outputs_are_immutable_and_batch_preflighted(self):
         with tempfile.TemporaryDirectory() as tmp:

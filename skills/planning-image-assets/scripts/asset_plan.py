@@ -20,7 +20,7 @@ ORDINARY_CATEGORIES = {"ordinary_ui", "ui", "card", "button", "background", "cha
 REVIEW_STATUSES = {"proposed", "confirmed", "rejected"}
 PLAN_KEYS = {"schema_version", "stage", "status", "review_round", "project_name", "screens"}
 SCREEN_KEYS = {"id", "source_image", "width", "height", "checksum", "assets", "candidate_decisions"}
-ASSET_KEYS = {"id", "label", "category", "status", "directive", "rationale", "storage", "reference_crop", "history", "source_bbox"}
+ASSET_KEYS = {"id", "label", "category", "status", "directive", "rationale", "storage", "reference_crop", "history", "source_bbox", "material_risks", "needs_transparency"}
 DECISION_KEYS = {"id", "decision", "directive", "history"}
 HISTORY_KEYS = {"round", "action", "note"}
 BBOX_KEYS = {"x", "y", "width", "height", "purpose"}
@@ -172,6 +172,8 @@ def normalize_asset(raw: Any, *, screen: dict[str, Any], review_round: int, dire
         "storage": {"final_path": f"assets/generated/{screen_id}/{asset_id}.png"},
         "reference_crop": f"assets/refs/{screen_id}/{asset_id}-crop.png",
         "history": [{"round": review_round, "action": "proposed", "note": directive}],
+        "material_risks": list(raw.get("material_risks", [])),
+        "needs_transparency": raw.get("needs_transparency", True),
     }
     if raw.get("source_bbox") is not None:
         bbox = dict(raw["source_bbox"])
@@ -194,6 +196,10 @@ def validate_asset(asset: dict[str, Any], *, screen: dict[str, Any]) -> None:
         raise PixsemblyError(f"invalid planning status: {asset['status']}")
     for field in ("label", "category", "directive", "rationale"):
         validate_text(asset[field], field_name=f"asset.{field}")
+    if "needs_transparency" in asset and not isinstance(asset["needs_transparency"], bool):
+        raise PixsemblyError("asset.needs_transparency must be boolean")
+    if "material_risks" in asset and (not isinstance(asset["material_risks"], list) or any(not isinstance(item, str) or not item for item in asset["material_risks"])):
+        raise PixsemblyError("asset.material_risks must be non-empty strings")
     if not isinstance(asset["storage"], dict) or set(asset["storage"]) != {"final_path"}:
         raise PixsemblyError("asset.storage must contain only final_path")
     validate_history(asset["history"], field_name="asset.history")
@@ -407,6 +413,15 @@ def command_review(args: argparse.Namespace) -> int:
     validate_plan(plan)
     write_json(paths.assets_plan, plan)
     paths.assets_review.write_text(render_review(plan), encoding="utf-8")
+    manifest = {
+        "schema_version": "1.0", "stage": "assets", "status": "awaiting_approval",
+        "mode": "interactive", "revision": plan["review_round"], "inputs": [],
+        "outputs": [{"kind": "asset_plan", "status": "completed", "path": "assets/assets-plan.json",
+                     "checksum": sha256_file(paths.assets_plan)}],
+        "approval": {"required": True, "status": "pending", "approved_by": None},
+        "errors": [], "created_by": "planning-image-assets",
+    }
+    write_json(paths.assets_dir / "manifest.json", manifest)
     return 0
 
 

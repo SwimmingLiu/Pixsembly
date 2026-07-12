@@ -1,213 +1,170 @@
 #!/usr/bin/env python3
-"""Run the deterministic, offline Aurora Weather eleven-skill acceptance case."""
+"""Execute the authentic offline Aurora Weather public-skill workflow."""
 from __future__ import annotations
 
 import argparse
 import hashlib
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-from PIL import Image
-
 
 ROOT = Path(__file__).resolve().parents[1]
 CASE = ROOT / "examples/aurora-weather"
-SKILLS = (
-    "using-pixsembly", "writing-design-prompts", "generating-ui-mockups",
-    "planning-image-assets", "writing-asset-prompts", "generating-image-assets",
-    "preparing-transparent-assets", "extracting-ui-ir", "validating-ui-ir",
-    "generating-frontend", "verifying-visual-fidelity",
-)
+SENTINEL = ".pixsembly-aurora-case-owned"
+SKILLS = ("using-pixsembly", "writing-design-prompts", "generating-ui-mockups", "planning-image-assets",
+          "writing-asset-prompts", "generating-image-assets", "preparing-transparent-assets",
+          "extracting-ui-ir", "validating-ui-ir", "generating-frontend", "verifying-visual-fidelity")
 
 
-def digest(path: Path) -> str:
+def sha(path: Path) -> str:
     return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def run(script: str, *args: object, cwd: Path | None = None) -> subprocess.CompletedProcess[str]:
-    result = subprocess.run([sys.executable, str(ROOT / script), *map(str, args)], cwd=cwd, text=True, capture_output=True)
-    if result.returncode:
-        raise RuntimeError(f"{script} failed: {result.stderr or result.stdout}")
-    return result
+def prepare_output(path: Path) -> Path:
+    path = path.expanduser().absolute()
+    if path.is_symlink(): raise RuntimeError("output must not be a symlink")
+    if path.exists() and any(path.iterdir()):
+        sentinel = path / SENTINEL
+        if not sentinel.is_file() or sentinel.read_text(encoding="utf-8") != "aurora-weather-v1\n":
+            raise RuntimeError("refusing nonempty unowned output")
+        resolved = path.resolve(); parent = resolved.parent
+        if resolved == parent or resolved == Path("/"): raise RuntimeError("unsafe output")
+        shutil.rmtree(resolved)
+    path.mkdir(parents=True, exist_ok=True)
+    (path / SENTINEL).write_text("aurora-weather-v1\n", encoding="utf-8")
+    return path.resolve()
 
 
-def record(path: Path, root: Path) -> dict[str, str]:
-    if not path.is_file():
-        raise RuntimeError(f"claimed artifact does not exist: {path}")
-    return {"path": path.relative_to(root).as_posix(), "checksum": digest(path)}
+class Workflow:
+    def __init__(self, root: Path):
+        self.root = root; self.ledger = {skill: {"skill": skill, "commands": [], "artifacts": []} for skill in SKILLS}
+
+    def command(self, skill: str, argv: list[object], *, cwd: Path | None = None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        command = [str(item) for item in argv]
+        process_env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT / "tests/fakes"), *sys.path]), **(env or {})}
+        result = subprocess.run(command, cwd=cwd, env=process_env, text=True, capture_output=True)
+        logged = list(command)
+        if "--api-key" in logged: logged[logged.index("--api-key") + 1] = "******"
+        self.ledger[skill]["commands"].append({"argv": logged, "exit_code": result.returncode,
+                                                "stdout_sha256": hashlib.sha256(result.stdout.encode()).hexdigest(),
+                                                "stderr_sha256": hashlib.sha256(result.stderr.encode()).hexdigest()})
+        if result.returncode: raise RuntimeError(f"command failed: {command!r}: {result.stderr}")
+        return result
+
+    def artifact(self, skill: str, path: Path) -> None:
+        if not path.is_file(): raise RuntimeError(f"missing owner artifact: {path}")
+        self.ledger[skill]["artifacts"].append({"path": path.relative_to(self.root).as_posix()})
 
 
-def manifest(stage: str, outputs: list[dict], *, mode: str = "interactive", approved: bool = False) -> dict:
-    approval = ({"required": True, "status": "approved", "approved_by": "automation" if mode == "automatic" else "user"}
-                if approved else {"required": False, "status": "not_required", "approved_by": "automation" if mode == "automatic" else None})
-    return {"schema_version": "1.0", "stage": stage, "status": "completed", "mode": mode,
-            "revision": 1, "inputs": [], "outputs": outputs, "approval": approval,
-            "errors": [], "created_by": "aurora-weather-case"}
+def script(relative: str) -> str: return str(ROOT / relative)
 
 
-def artifact(kind: str, relative: str, root: Path, **extra: object) -> dict:
-    path = root / ".pixsembly" / relative
-    return {"kind": kind, "status": "completed", "path": relative, "checksum": digest(path), **extra}
+def fake_provider():
+    spec = importlib.util.spec_from_file_location("aurora_fake", ROOT / "tests/fakes/fake_image_provider.py")
+    module = importlib.util.module_from_spec(spec); assert spec.loader is not None; spec.loader.exec_module(module); return module
 
 
-def write_json(path: Path, value: object) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-
-
-def load_fake():
-    spec = importlib.util.spec_from_file_location("aurora_fake_provider", ROOT / "tests/fakes/fake_image_provider.py")
-    module = importlib.util.module_from_spec(spec); assert spec.loader is not None
-    spec.loader.exec_module(module)
-    return module
+def chrome_path() -> str:
+    candidates = (os.environ.get("PIXSEMBLY_CHROME", ""), "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                  "/Applications/Chromium.app/Contents/MacOS/Chromium")
+    found = next((item for item in candidates if item and Path(item).is_file()), "")
+    if not found: raise RuntimeError("local Chrome/Chromium unavailable")
+    return found
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args()
-    out = args.output.resolve()
-    if out.exists(): shutil.rmtree(out)
-    out.mkdir(parents=True)
-    ledger: dict[str, list[Path]] = {skill: [] for skill in SKILLS}
+    parser = argparse.ArgumentParser(description=__doc__); parser.add_argument("--output", type=Path, required=True); args = parser.parse_args()
+    out = prepare_output(args.output); flow = Workflow(out); py = sys.executable
+    requirement = out / "requirement.json"; candidates = out / "candidates.json"
+    shutil.copyfile(CASE / "requirement.json", requirement); shutil.copyfile(CASE / "candidates.json", candidates)
 
-    requirement = out / "requirement.json"; shutil.copyfile(CASE / "requirement.json", requirement)
-    run("skills/writing-design-prompts/scripts/design_prompts.py", "init", requirement, "--project-root", out)
-    run("skills/writing-design-prompts/scripts/design_prompts.py", "write-prompts", "--project-root", out)
-    brief = out / ".pixsembly/design/brief.json"; design_prompt = out / ".pixsembly/design/prompts/home.md"
-    ledger["writing-design-prompts"] += [brief, design_prompt]
+    flow.command("writing-design-prompts", [py, script("skills/writing-design-prompts/scripts/design_prompts.py"), "init", requirement, "--project-root", out])
+    flow.command("writing-design-prompts", [py, script("skills/writing-design-prompts/scripts/design_prompts.py"), "write-prompts", "--project-root", out])
+    flow.artifact("writing-design-prompts", out / ".pixsembly/design/brief.json"); flow.artifact("writing-design-prompts", out / ".pixsembly/design/prompts/home.md")
 
-    mockup = out / ".pixsembly/design/mockups/home/1.png"; mockup.parent.mkdir(parents=True)
-    shutil.copyfile(CASE / "fake-provider-output.png", mockup)
-    design_manifest = out / ".pixsembly/design/manifest.json"
-    design_value = manifest("design", [artifact("design_prompt", "design/prompts/home.md", out),
-        artifact("ui_mockup", "design/mockups/home/1.png", out, screen_id="home", revision=1)], approved=True)
-    write_json(design_manifest, design_value)
-    route = run("skills/using-pixsembly/scripts/pixsembly_state.py", "next", out)
-    route_file = out / ".pixsembly/next-action.json"; route_file.write_text(route.stdout, encoding="utf-8")
-    if json.loads(route.stdout).get("skill") != "planning-image-assets":
-        raise RuntimeError("orchestrator did not route confirmed mockup to asset planning")
-    ledger["using-pixsembly"] += [route_file]
-    design_value["outputs"].append(
-        {"path": "design/mockups/home/1.png", "sha256": digest(mockup).removeprefix("sha256:")})
-    write_json(design_manifest, design_value)
-    ledger["generating-ui-mockups"] += [mockup, design_manifest]
+    fake = fake_provider()
+    with fake.serve(CASE / "mockup.png") as (url, mockup_calls):
+        env = {"OPENAI_SUB_BASE_URL": url, "OPENAI_SUB_KEY": "local-fixture-key"}
+        flow.command("generating-ui-mockups", [py, script("skills/generating-ui-mockups/scripts/generate_image.py"), "generate-set",
+            "--project-root", out, "--screen", "home", "--revision", "1", "--provider", "right-code", "--model", "fake-image"], env=env)
+    mockup = out / ".pixsembly/design/mockups/home/1.png"; design_manifest = out / ".pixsembly/design/manifest.json"
+    flow.artifact("generating-ui-mockups", mockup); flow.artifact("generating-ui-mockups", design_manifest)
+    flow.command("using-pixsembly", [py, script("skills/using-pixsembly/scripts/pixsembly_state.py"), "approve", out, "design", "--approved-by", "user"])
+    flow.command("using-pixsembly", [py, script("skills/using-pixsembly/scripts/pixsembly_state.py"), "next", out])
+    flow.artifact("using-pixsembly", design_manifest)
 
-    planner = "skills/planning-image-assets/scripts/asset_plan.py"
-    run(planner, "init", "--project-root", out, "--project-name", "Aurora Weather", "--screen", f"home={mockup}")
-    run(planner, "propose", "--project-root", out, "--candidates", CASE / "candidates.json", "--include", "aurora-hero")
-    run(planner, "review", "--project-root", out, "--confirm", "aurora-hero")
-    run(planner, "crop-refs", "--project-root", out)
-    plan = out / ".pixsembly/assets/assets-plan.json"; crop = out / ".pixsembly/assets/refs/home/aurora-hero-crop.png"
-    assets_manifest = out / ".pixsembly/assets/manifest.json"
-    write_json(assets_manifest, manifest("assets", [artifact("asset_plan", "assets/assets-plan.json", out)], approved=True))
-    ledger["planning-image-assets"] += [plan, crop]
+    planner = script("skills/planning-image-assets/scripts/asset_plan.py")
+    for command in ([py, planner, "init", "--project-root", out, "--project-name", "Aurora Weather", "--screen", f"home={mockup}"],
+                    [py, planner, "propose", "--project-root", out, "--candidates", candidates, "--include", "aurora-hero"],
+                    [py, planner, "review", "--project-root", out, "--confirm", "aurora-hero"],
+                    [py, planner, "crop-refs", "--project-root", out]):
+        flow.command("planning-image-assets", command)
+    plan = out / ".pixsembly/assets/assets-plan.json"; crop = out / ".pixsembly/assets/refs/home/aurora-hero-crop.png"; assets_manifest = out / ".pixsembly/assets/manifest.json"
+    for path in (plan, crop, assets_manifest): flow.artifact("planning-image-assets", path)
+    flow.command("using-pixsembly", [py, script("skills/using-pixsembly/scripts/pixsembly_state.py"), "automatic", out])
 
-    run("skills/writing-asset-prompts/scripts/asset_prompts.py", "write-prompts", "--project-root", out)
-    prompt = out / ".pixsembly/assets/prompts/home/aurora-hero.r1.md"
-    contract = out / ".pixsembly/assets/background-contracts/home/aurora-hero.r1.json"
-    contract_value = json.loads(contract.read_text(encoding="utf-8"))
-    # The checked case represents the approved candidate choice made by the
-    # reasoning-only prompt stage. Preserve the CLI's measured evidence and
-    # select the safe magenta candidate deterministically.
-    magenta = next(item for item in contract_value["candidates"] if item["color"] == "#ff00ff")
-    if magenta["minimum_delta_e"] < magenta["minimum_required_delta_e"]:
-        raise RuntimeError("magenta is not safe for the deterministic crop")
-    for item in contract_value["candidates"]:
-        item["decision"] = "selected" if item is magenta else "rejected"
-        item["reason"] = "approved deterministic case choice" if item is magenta else "not selected for deterministic case"
-    contract_value["selected_color"] = "#ff00ff"
-    write_json(contract, contract_value)
-    current_manifest = json.loads(assets_manifest.read_text(encoding="utf-8"))
-    next(item for item in current_manifest["outputs"] if item["kind"] == "background_contract")["checksum"] = digest(contract)
-    write_json(assets_manifest, current_manifest)
-    ledger["writing-asset-prompts"] += [prompt, contract]
+    flow.command("writing-asset-prompts", [py, script("skills/writing-asset-prompts/scripts/asset_prompts.py"), "write-prompts", "--project-root", out, "--key-color", "#ff00ff"])
+    prompt = out / ".pixsembly/assets/prompts/home/aurora-hero.r1.md"; contract = out / ".pixsembly/assets/background-contracts/home/aurora-hero.r1.json"
+    flow.artifact("writing-asset-prompts", prompt); flow.artifact("writing-asset-prompts", contract)
 
-    fake = load_fake(); provider_fixture = CASE / "fake-provider-output.png"
-    with fake.serve(provider_fixture) as (url, calls):
-        run("skills/generating-image-assets/scripts/generate_assets.py", "generate-assets", "--project-root", out,
-            "--model", "fake-image", "--provider", "right-code", "--api-key", "local-only", "--base-url", url)
-    if len(calls) != 1: raise RuntimeError(f"expected one provider call, got {len(calls)}")
-    raw = out / ".pixsembly/assets/raw/home/aurora-hero.png"
-    validation = out / ".pixsembly/assets/raw/home/aurora-hero.png.json"
-    ledger["generating-image-assets"] += [raw, validation]
-    before_resume = len(calls)
-    with fake.serve(provider_fixture) as (resume_url, resume_calls):
-        run("skills/generating-image-assets/scripts/generate_assets.py", "generate-assets", "--project-root", out,
-            "--model", "fake-image", "--provider", "right-code", "--api-key", "local-only", "--base-url", resume_url)
-    resume_count = len(resume_calls)
+    with fake.serve(CASE / "fake-provider-output.png") as (url, asset_calls):
+        flow.command("generating-image-assets", [py, script("skills/generating-image-assets/scripts/generate_assets.py"), "generate-assets",
+            "--project-root", out, "--provider", "right-code", "--model", "fake-image", "--api-key", "local-fixture-key", "--base-url", url])
+    with fake.serve(CASE / "fake-provider-output.png") as (url, resume_calls):
+        flow.command("generating-image-assets", [py, script("skills/generating-image-assets/scripts/generate_assets.py"), "generate-assets",
+            "--project-root", out, "--provider", "right-code", "--model", "fake-image", "--api-key", "local-fixture-key", "--base-url", url])
+    raw = out / ".pixsembly/assets/raw/home/aurora-hero.png"; raw_meta = raw.with_suffix(".png.json")
+    flow.artifact("generating-image-assets", raw); flow.artifact("generating-image-assets", raw_meta)
+    flow.command("preparing-transparent-assets", [py, script("skills/preparing-transparent-assets/scripts/prepare_image_asset.py"), "prepare-assets", "--project-root", out])
+    prepared = out / ".pixsembly/assets/prepared/home/aurora-hero.png"; flow.artifact("preparing-transparent-assets", prepared)
 
-    plan_value = json.loads(plan.read_text(encoding="utf-8"))
-    plan_value["screens"][0]["assets"][0]["background_strategy"] = {
-        "needs_transparency": True, "mode": "key_color", "color": "#ff00ff",
-        "threshold": 0, "feather": 0, "despill": True, "edge_contract": 1, "padding": 8,
-    }
-    write_json(plan, plan_value)
-    current_manifest = json.loads(assets_manifest.read_text(encoding="utf-8"))
-    next(item for item in current_manifest["outputs"] if item["kind"] == "asset_plan")["checksum"] = digest(plan)
-    write_json(assets_manifest, current_manifest)
+    template = (CASE / "expected/ui-ir-candidate.json").read_text(encoding="utf-8")
+    candidate_path = out / "ui-ir-candidate.json"
+    candidate_path.write_text(template.replace("__MOCKUP_CHECKSUM__", sha(mockup)).replace("__PREPARED_CHECKSUM__", sha(prepared)), encoding="utf-8")
+    flow.command("extracting-ui-ir", [py, script("skills/extracting-ui-ir/scripts/write_ui_ir.py"), "--project-root", out, "--candidate", candidate_path, "--screen-id", "home"])
+    ui_ir = out / ".pixsembly/ui-ir/screens/home.json"; flow.artifact("extracting-ui-ir", ui_ir)
+    flow.command("validating-ui-ir", [py, script("skills/validating-ui-ir/scripts/validate_ui_ir.py"), "--project-root", out, "--ui-ir", ui_ir, "--screen-id", "home"])
+    ui_validation = out / ".pixsembly/ui-ir/validation/home.json"; flow.artifact("validating-ui-ir", ui_validation); flow.artifact("validating-ui-ir", out / ".pixsembly/ui-ir/manifest.json")
 
-    run("skills/preparing-transparent-assets/scripts/prepare_image_asset.py", "prepare-assets", "--project-root", out)
-    prepared = out / ".pixsembly/assets/prepared/home/aurora-hero.png"
-    ledger["preparing-transparent-assets"] += [prepared]
-    with Image.open(prepared).convert("RGBA") as image:
-        pixels = list(image.get_flattened_data())
-        internal_green = any(pixel[:3] == (0, 255, 0) and pixel[3] == 255 for pixel in pixels)
-        alpha_valid = min(pixel[3] for pixel in pixels) == 0 and max(pixel[3] for pixel in pixels) == 255
+    frontend_script = script("skills/generating-frontend/scripts/generate_frontend.py")
+    flow.command("generating-frontend", [py, frontend_script, ui_ir, out, "--adapter", "html"])
+    index = out / "index.html"; flow.artifact("generating-frontend", index); flow.artifact("generating-frontend", out / ".pixsembly/frontend/manifest.json")
+    capture = script("skills/verifying-visual-fidelity/scripts/capture_page.sh"); compare = script("skills/verifying-visual-fidelity/scripts/compare_mockup.py")
+    chrome_env = {"PIXSEMBLY_CHROME": chrome_path()}; runs = out / ".pixsembly/verification/runs"
+    baseline_png = runs / "render/candidate.png"
+    flow.command("verifying-visual-fidelity", [capture, index.as_uri(), "800x600", baseline_png], cwd=out, env=chrome_env)
+    flow.command("verifying-visual-fidelity", [py, compare, mockup, baseline_png, "--output-dir", runs / "baseline"], cwd=out)
+    shift_input = out / "shift-input.json"; shift_input.write_text('{"styles":{"aurora-home":{"transform":"translateX(24px)"}}}\n')
+    flow.command("generating-frontend", [py, frontend_script, ui_ir, out, "--adapter", "html", "--corrections", shift_input, "--overwrite"])
+    shifted_png = runs / "shifted-render/candidate.png"
+    flow.command("verifying-visual-fidelity", [capture, index.as_uri(), "800x600", shifted_png], cwd=out, env=chrome_env)
+    flow.command("verifying-visual-fidelity", [py, compare, mockup, shifted_png, "--output-dir", runs / "shift"], cwd=out)
+    correction_route = flow.command("using-pixsembly", [py, script("skills/using-pixsembly/scripts/pixsembly_state.py"), "next", out])
+    correction_file = out / json.loads(correction_route.stdout)["correction_file"]
+    flow.command("generating-frontend", [py, frontend_script, ui_ir, out, "--adapter", "html", "--corrections", correction_file, "--overwrite"])
+    corrected_png = runs / "corrected-render/candidate.png"
+    flow.command("verifying-visual-fidelity", [capture, index.as_uri(), "800x600", corrected_png], cwd=out, env=chrome_env)
+    flow.command("verifying-visual-fidelity", [py, compare, mockup, corrected_png, "--output-dir", runs / "corrected"], cwd=out)
+    stop_path = out / ".pixsembly/verification/loop-decision.json"
+    flow.command("verifying-visual-fidelity", [py, script("skills/verifying-visual-fidelity/scripts/verification_loop.py"),
+        "--report", runs / "shift/report.json", "--report", runs / "corrected/report.json", "--max-iterations", "2", "--threshold", "1.0", "--output", stop_path])
+    for path in (baseline_png, runs / "baseline/report.json", shifted_png, runs / "shift/corrections.json", corrected_png, runs / "corrected/report.json", stop_path):
+        flow.artifact("verifying-visual-fidelity", path)
 
-    candidate = json.loads((ROOT / "tests/fixtures/workflow/ui-ir.json").read_text(encoding="utf-8"))
-    candidate.pop("schema_version", None)
-    candidate["project"] = {"id": "aurora-weather", "name": "Aurora Weather"}
-    candidate["screen"] = {"id": "home", "name": "Aurora forecast"}
-    candidate["source_references"][0]["checksum"] = digest(mockup)
-    candidate["component_tree"]["children"].append({"id": "aurora-hero", "type": "asset", "asset_id": "aurora-hero", "layer": True,
-        "layout": {"mode": "absolute", "anchor": "center"}, "children": []})
-    candidate["asset_bindings"] = [{"component_id": "aurora-hero", "asset_id": "aurora-hero",
-        "prepared_path": "assets/prepared/home/aurora-hero.png", "fit": "contain", "alt": "Green aurora over mountains"}]
-    candidate["source_references"].append({"id": "prepared-aurora-hero", "kind": "prepared_asset",
-        "asset_id": "aurora-hero", "path": "assets/prepared/home/aurora-hero.png", "checksum": digest(prepared)})
-    candidate_path = out / "ui-ir-candidate.json"; write_json(candidate_path, candidate)
-    run("skills/extracting-ui-ir/scripts/write_ui_ir.py", "--project-root", out, "--candidate", candidate_path,
-        "--screen-id", "home")
-    ui_ir = out / ".pixsembly/ui-ir/screens/home.json"; ledger["extracting-ui-ir"] += [ui_ir]
-    run("skills/validating-ui-ir/scripts/validate_ui_ir.py", "--project-root", out, "--ui-ir", ui_ir, "--screen-id", "home")
-    ui_report = out / ".pixsembly/ui-ir/validation/home.json"; ledger["validating-ui-ir"] += [ui_report]
-
-    frontend = out / "frontend"
-    run("skills/generating-frontend/scripts/generate_frontend.py", ui_ir, frontend, "--adapter", "html")
-    html = frontend / "index.html"; ledger["generating-frontend"] += [html]
-    verification = out / ".pixsembly/verification/runs"
-    run("skills/verifying-visual-fidelity/scripts/compare_mockup.py", mockup, mockup, "--output-dir", verification / "match", cwd=out)
-    shifted = ROOT / "tests/fixtures/visual/shifted.png"
-    run("skills/verifying-visual-fidelity/scripts/compare_mockup.py", ROOT / "tests/fixtures/visual/reference.png", shifted, "--output-dir", verification / "shift", cwd=out)
-    match_report = verification / "match/report.json"; corrections = verification / "shift/corrections.json"
-    loop_spec = importlib.util.spec_from_file_location("aurora_verification_loop", ROOT / "skills/verifying-visual-fidelity/scripts/verification_loop.py")
-    loop_module = importlib.util.module_from_spec(loop_spec); assert loop_spec.loader is not None
-    loop_spec.loader.exec_module(loop_module)
-    stop = loop_module.should_stop([{"score": 0.5}, {"score": 0.5}], 2, 0.99)
-    stop_report = verification / "bounded-stop.json"; write_json(stop_report, stop)
-    ledger["verifying-visual-fidelity"] += [match_report, corrections, stop_report]
-
-    entries = [{"skill": skill, "artifacts": [record(path, out) for path in ledger[skill]]} for skill in SKILLS]
-    report = {"status": "passed", "skills_verified": len(entries), "provider_calls": len(calls),
-        "resume_provider_calls": resume_count, "internal_green_retained": internal_green,
-        "prepared_alpha_valid": alpha_valid, "ui_ir_valid": json.loads(ui_report.read_text())["valid"],
-        "html_output_exists": html.is_file(), "visual_exact_match": json.loads(match_report.read_text())["score"] == 1.0,
-        "shifted_corrections": bool(json.loads(corrections.read_text())["styles"]),
-        "bounded_stop": stop == {"stop": True, "reason": "max_iterations"},
-        "no_secret_like_output": all("sk-" not in path.read_text(encoding="utf-8", errors="ignore")
-                                     for paths in ledger.values() for path in paths),
-        "approval_modes_covered": ["interactive", "automatic"], "network_policy": "loopback-only", "ledger": entries}
-    if before_resume != 1 or resume_count != 0 or not all((internal_green, alpha_valid, report["ui_ir_valid"], report["visual_exact_match"])):
-        raise RuntimeError("case invariants failed")
-    write_json(out / "case-report.json", report)
-    print(json.dumps(report, indent=2))
-    return 0
+    calls_path = out / "provider-calls.json"; calls_path.write_text(json.dumps({"mockup": mockup_calls, "asset_generation": asset_calls, "resume": resume_calls}, indent=2) + "\n")
+    for entry in flow.ledger.values():
+        for item in entry["artifacts"]:
+            item["checksum"] = sha(out / item["path"])
+    report = {"ledger": list(flow.ledger.values()), "provider_calls_path": calls_path.name,
+              "visual_scores": [json.loads((runs / name / "report.json").read_text())["score"] for name in ("baseline", "shift", "corrected")],
+              "stop": json.loads(stop_path.read_text())}
+    (out / "case-report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(json.dumps(report, indent=2)); return 0
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
+if __name__ == "__main__": raise SystemExit(main())

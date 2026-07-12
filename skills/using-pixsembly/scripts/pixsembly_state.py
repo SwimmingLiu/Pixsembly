@@ -501,7 +501,8 @@ def next_action(project_root: Path) -> dict[str, str]:
     _invalidate_asset_contract_drift(project_root)
     entry_assets = _manifest(project_root, "assets")
     entry_ui_ir = _manifest(project_root, "ui-ir")
-    if entry_assets is not None and _invalid_manifest("assets", entry_assets) is None and _transparent_assets(project_root, entry_assets):
+    if (entry_assets is not None and _invalid_manifest("assets", entry_assets) is None
+            and _approved_assets_entry(entry_assets) and _transparent_assets(project_root, entry_assets)):
         action=_asset_contract_action(project_root,entry_assets)
         if action is not None: return action
     if (

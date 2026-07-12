@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import io
 import json
 import math
@@ -207,7 +208,20 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Compare a rendered page with a confirmed mockup")
     parser.add_argument("reference", type=Path); parser.add_argument("candidate", type=Path); parser.add_argument("--output-dir", type=Path)
     args = parser.parse_args()
-    print(json.dumps(compare(args.reference, args.candidate, args.output_dir), indent=2))
+    result = compare(args.reference, args.candidate, args.output_dir)
+    root = Path.cwd().resolve(); run = args.output_dir.resolve()
+    outputs = []
+    for kind, name in (("visual_report", "report.json"), ("visual_corrections", "corrections.json")):
+        path = run / name
+        outputs.append({"kind": kind, "status": "completed", "path": path.relative_to(root / ".pixsembly").as_posix(),
+                        "checksum": "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest(), "schema_version": "1.0"})
+    manifest = {"schema_version": "1.0", "stage": "verification", "status": "completed" if result["score"] == 1.0 else "failed",
+        "mode": "interactive", "revision": 1, "inputs": [], "outputs": outputs,
+        "approval": {"required": False, "status": "not_required", "approved_by": None},
+        "errors": [], "created_by": "verifying-visual-fidelity"}
+    manifest_path = root / ".pixsembly/verification/manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(json.dumps(result, indent=2))
     return 0
 
 

@@ -26,7 +26,7 @@ SHA256 = re.compile(r"^sha256:[0-9a-f]{64}$")
 PLAN_KEYS = {"schema_version", "stage", "status", "review_round", "project_name", "screens"}
 SCREEN_KEYS = {"id", "source_image", "width", "height", "checksum", "assets", "candidate_decisions"}
 UPSTREAM_ASSET_KEYS = {"id", "label", "category", "status", "directive", "rationale", "storage",
-                       "reference_crop", "history", "source_bbox"}
+                       "reference_crop", "history", "source_bbox", "material_risks", "needs_transparency"}
 HISTORY_KEYS = {"round", "action", "note"}
 DECISION_KEYS = {"id", "decision", "directive", "history"}
 BBOX_KEYS = {"x", "y", "width", "height", "purpose"}
@@ -178,7 +178,7 @@ def validate_plan(plan: dict[str, Any], root: Path) -> None:
             validate_history(decision["history"], "candidate_decision.history")
         for asset in screen["assets"]:
             allowed = UPSTREAM_ASSET_KEYS | {"background_strategy"}
-            required = (UPSTREAM_ASSET_KEYS - {"source_bbox"}) | {"background_strategy"}
+            required = UPSTREAM_ASSET_KEYS - {"source_bbox", "material_risks", "needs_transparency"}
             if not isinstance(asset, dict) or not required.issubset(asset) or not set(asset).issubset(allowed):
                 raise PreparationError("asset has unsupported or missing fields")
             asset_id = require_slug(asset["id"], "asset.id")
@@ -196,7 +196,8 @@ def validate_plan(plan: dict[str, Any], root: Path) -> None:
             validate_history(asset["history"], "asset.history")
             if "source_bbox" in asset:
                 validate_bbox(asset["source_bbox"], screen["width"], screen["height"])
-            validate_strategy(asset["background_strategy"])
+            if "background_strategy" in asset:
+                validate_strategy(asset["background_strategy"])
 
 
 def require_approval(manifest: dict[str, Any]) -> None:
@@ -422,7 +423,7 @@ def jobs_for(root: Path, plan: dict[str, Any], manifest: dict[str, Any]) -> list
             if key in seen:
                 raise PreparationError("confirmed asset is duplicated")
             seen.add(key)
-            strategy = validate_strategy(asset.get("background_strategy"))
+            strategy = validate_strategy(asset["background_strategy"]) if "background_strategy" in asset else None
             record = raw_records.get(key)
             if record is None:
                 raise PreparationError(f"completed raw artifact missing for {asset_id}")
@@ -435,7 +436,7 @@ def jobs_for(root: Path, plan: dict[str, Any], manifest: dict[str, Any]) -> list
                 raise PreparationError(f"raw artifact checksum mismatch for {asset_id}")
             contract = None
             contract_record = None
-            if strategy["mode"] == "key_color":
+            if strategy is None or strategy["mode"] == "key_color":
                 contract_record = contract_records.get(key)
                 revision = contract_record.get("revision") if contract_record is not None else None
                 expected_contract = f"assets/background-contracts/{screen_id}/{asset_id}.r{revision}.json"

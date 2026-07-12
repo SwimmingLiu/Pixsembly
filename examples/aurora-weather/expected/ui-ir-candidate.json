@@ -1,0 +1,27 @@
+{
+  "project": {"id": "aurora-weather", "name": "Aurora Weather"},
+  "screen": {"id": "home", "name": "Aurora forecast"},
+  "viewport": {"width": 800, "height": 600, "unit": "px"},
+  "breakpoints": [{"id": "mobile", "max_width": 767}],
+  "design_tokens": {
+    "colors": {"surface": "#ff00ff", "text": "#14213d", "accent": "#00ff00"},
+    "spacing": {"section": 16},
+    "typography": {"display": {"family": "Arial", "size": 24, "weight": 700}},
+    "radii": {"card": 8}
+  },
+  "component_tree": {
+    "id": "aurora-home", "type": "page", "layout": {"mode": "flow", "direction": "column"},
+    "children": [
+      {"id": "aurora-title", "type": "heading", "text": "Aurora tonight", "layout": {"mode": "flow", "direction": "column"}, "children": []},
+      {"id": "aurora-copy", "type": "text", "text": "High visibility after 22:00", "layout": {"mode": "flow", "direction": "column"}, "children": []},
+      {"id": "aurora-hero", "type": "asset", "asset_id": "aurora-hero", "layer": true, "layout": {"mode": "absolute", "anchor": "center"}, "children": []}
+    ]
+  },
+  "asset_bindings": [{"component_id": "aurora-hero", "asset_id": "aurora-hero", "prepared_path": "assets/prepared/home/aurora-hero.png", "fit": "contain", "alt": "Green aurora over dark mountains"}],
+  "interactions": [],
+  "confidence": 1.0,
+  "source_references": [
+    {"id": "aurora-mockup-r1", "kind": "confirmed_mockup", "path": "design/mockups/home/1.png", "checksum": "__MOCKUP_CHECKSUM__"},
+    {"id": "aurora-prepared", "kind": "prepared_asset", "asset_id": "aurora-hero", "path": "assets/prepared/home/aurora-hero.png", "checksum": "__PREPARED_CHECKSUM__"}
+  ]
+}

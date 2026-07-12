@@ -5,6 +5,8 @@
     "label": "Aurora over mountains",
     "category": "complex_visual",
     "rationale": "The organic luminous aurora needs a reusable image asset.",
-    "source_bbox": {"x": 12, "y": 10, "width": 56, "height": 42}
+    "source_bbox": {"x": 8, "y": 8, "width": 54, "height": 26},
+    "needs_transparency": true,
+    "material_risks": ["glow"]
   }]
 }

@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import math
+import argparse
+import json
+from pathlib import Path
 
 
 MATERIAL_IMPROVEMENT = 0.01
@@ -34,3 +37,23 @@ def should_stop(history: list[dict], max_iterations: int, threshold: float) -> d
         if first_gain < MATERIAL_IMPROVEMENT and second_gain < MATERIAL_IMPROVEMENT:
             return {"stop": True, "reason": "no_material_improvement"}
     return {"stop": False, "reason": "continue"}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Persist a bounded visual verification decision from real reports")
+    parser.add_argument("--report", action="append", required=True, type=Path)
+    parser.add_argument("--max-iterations", required=True, type=int)
+    parser.add_argument("--threshold", required=True, type=float)
+    parser.add_argument("--output", required=True, type=Path)
+    args = parser.parse_args()
+    history = [json.loads(path.read_text(encoding="utf-8")) for path in args.report]
+    decision = should_stop(history, args.max_iterations, args.threshold)
+    value = {"history": [{"path": str(path), "score": item["score"]} for path, item in zip(args.report, history)],
+             "max_iterations": args.max_iterations, "threshold": args.threshold, **decision}
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    print(args.output)
+    return 0
+
+
+if __name__ == "__main__": raise SystemExit(main())

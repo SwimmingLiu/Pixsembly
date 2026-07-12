@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import html
 import json
 import re
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -127,7 +129,8 @@ def _markup(node: dict[str, Any], assets: dict[str, dict[str, Any]], adapter: st
             "list": "ul", "card": "li", "button": "button", "nav": "nav"}
     if kind == "asset":
         binding = assets.get(str(node.get("id")), {})
-        src = html.escape(str(binding.get("prepared_path", "")), quote=True)
+        raw_src = str(binding.get("prepared_path", ""))
+        src = html.escape((".pixsembly/" + raw_src) if adapter == "html" and raw_src else raw_src, quote=True)
         alt = html.escape(str(binding.get("alt", "")), quote=True)
         closing = " /" if adapter in {"react", "vue"} else ""
         return f'<img data-component-id="{node_id}" src="{src}" alt="{alt}"{closing}>'
@@ -248,7 +251,21 @@ def main(argv: list[str] | None = None) -> int:
     ir = json.loads(args.ir.read_text(encoding="utf-8"))
     corrections = json.loads(args.corrections.read_text(encoding="utf-8")) if args.corrections else None
     adapter = select_adapter(args.target, args.adapter)
-    generate(ir, args.target, adapter, corrections, overwrite=args.overwrite)
+    outputs = generate(ir, args.target, adapter, corrections, overwrite=args.overwrite)
+    manifest_outputs = []
+    for path in outputs:
+        relative = path.relative_to(args.target).as_posix()
+        evidence = args.target / ".pixsembly/frontend/generated" / relative
+        evidence.parent.mkdir(parents=True, exist_ok=True); shutil.copyfile(path, evidence)
+        manifest_outputs.append({"kind": "frontend_source", "status": "completed",
+            "path": evidence.relative_to(args.target / ".pixsembly").as_posix(),
+            "checksum": "sha256:" + hashlib.sha256(evidence.read_bytes()).hexdigest()})
+    manifest = {"schema_version": "1.0", "stage": "frontend", "status": "completed", "mode": "interactive",
+        "revision": 1, "inputs": [], "outputs": manifest_outputs,
+        "approval": {"required": False, "status": "not_required", "approved_by": None},
+        "errors": [], "created_by": "generating-frontend"}
+    manifest_path = args.target / ".pixsembly/frontend/manifest.json"
+    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return 0
 
 

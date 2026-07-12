@@ -16,8 +16,19 @@ fi
 width=${BASH_REMATCH[1]}
 height=${BASH_REMATCH[2]}
 
+if [[ -n ${PIXSEMBLY_CHROME:-} ]]; then
+  if [[ ! -x $PIXSEMBLY_CHROME ]]; then
+    echo "Configured Chrome executable is unavailable." >&2
+    exit 3
+  fi
+  mkdir -p "$(dirname "$output")"
+  "$PIXSEMBLY_CHROME" --headless --disable-gpu --disable-background-networking --disable-component-update \
+    --disable-sync --no-first-run --hide-scrollbars --force-device-scale-factor=1 \
+    --window-size="$width,$height" --screenshot="$output" "$url" >/dev/null 2>&1
+  exit 0
+fi
 if ! command -v npx >/dev/null 2>&1 || ! npx --no-install playwright --version >/dev/null 2>&1; then
-  echo "Missing browser dependency: install Playwright and Chromium (npm install -D playwright && npx playwright install chromium)." >&2
+  echo "Missing browser dependency: install Playwright and Chromium (npm install -D playwright && npx playwright install chromium), or set PIXSEMBLY_CHROME." >&2
   exit 3
 fi
 

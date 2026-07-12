@@ -23,7 +23,7 @@ from background_contract import select_key_color
 SAFE_SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 PLAN_KEYS = {"schema_version", "stage", "status", "review_round", "project_name", "screens"}
 SCREEN_KEYS = {"id", "source_image", "width", "height", "checksum", "assets", "candidate_decisions"}
-ASSET_KEYS = {"id", "label", "category", "status", "directive", "rationale", "storage", "reference_crop", "history", "source_bbox", "material_risks"}
+ASSET_KEYS = {"id", "label", "category", "status", "directive", "rationale", "storage", "reference_crop", "history", "source_bbox", "material_risks", "needs_transparency"}
 MANIFEST_KEYS = {"schema_version", "stage", "status", "mode", "revision", "inputs", "outputs", "approval", "errors", "created_by"}
 OPAQUE_CATEGORIES = {"full_bleed", "full-bleed", "background_image", "full_bleed_background"}
 CHECKSUM = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -334,7 +334,7 @@ def validate_plan(plan: dict[str, Any], project_root: Path) -> list[tuple[str, d
             require_text(decision["directive"], "candidate_decision.directive")
             validate_history(decision["history"], "candidate_decision.history")
         for asset in screen["assets"]:
-            required_asset = ASSET_KEYS - {"source_bbox", "material_risks"}
+            required_asset = ASSET_KEYS - {"source_bbox", "material_risks", "needs_transparency"}
             if not isinstance(asset, dict) or not required_asset.issubset(asset) or not set(asset).issubset(ASSET_KEYS):
                 raise AssetPromptError("asset has unsupported fields")
             asset_id = require_slug(asset.get("id"), "asset.id")
@@ -350,6 +350,8 @@ def validate_plan(plan: dict[str, Any], project_root: Path) -> list[tuple[str, d
             risks = asset.get("material_risks", [])
             if not isinstance(risks, list) or any(not isinstance(risk, str) or not risk.strip() for risk in risks):
                 raise AssetPromptError("asset.material_risks must be a list of non-empty strings")
+            if "needs_transparency" in asset and not isinstance(asset["needs_transparency"], bool):
+                raise AssetPromptError("asset.needs_transparency must be boolean")
             storage = asset.get("storage")
             if not isinstance(storage, dict) or set(storage) != {"final_path"}:
                 raise AssetPromptError("asset.storage must contain only final_path")
@@ -399,7 +401,24 @@ def render_prompt(asset: dict[str, Any], screen_id: str, template_dir: Path, key
     return template.format_map(values).rstrip() + "\n"
 
 
-def _write_prompts_open(root: Path, assets_dir: Path, assets_fd: int, context: dict[str, Any]) -> list[dict[str, Any]]:
+def apply_key_color_choice(selection: dict[str, Any], color: str) -> dict[str, Any]:
+    """Apply an explicit approval only when measured evidence says the color is safe."""
+    color = color.lower()
+    candidates = selection.get("candidates", [])
+    chosen = next((item for item in candidates if item.get("color") == color), None)
+    if (chosen is None or chosen.get("minimum_delta_e", -1) < chosen.get("minimum_required_delta_e", 0)
+            or chosen.get("edge_minimum_delta_e", -1) < 12.0 or chosen.get("conflict_ratio", 1) > 0.01):
+        raise AssetPromptError(f"requested key color is not measured safe: {color}")
+    result = json.loads(json.dumps(selection))
+    for item in result["candidates"]:
+        item["decision"] = "selected" if item["color"] == color else "rejected"
+        item["reason"] = ("explicitly approved measured-safe candidate" if item["color"] == color
+                          else "measured-safe candidate not explicitly approved")
+    result.update(status="selected", selected_color=color)
+    return result
+
+
+def _write_prompts_open(root: Path, assets_dir: Path, assets_fd: int, context: dict[str, Any], key_color_choice: str = "") -> list[dict[str, Any]]:
     context["dir_fds"][assets_dir] = os.dup(assets_fd)
     plan_path = assets_dir / "assets-plan.json"
     plan_bytes, _ = _confined_regular_bytes(assets_fd, ("assets-plan.json",))
@@ -413,7 +432,7 @@ def _write_prompts_open(root: Path, assets_dir: Path, assets_fd: int, context: d
     template_dir = Path(__file__).resolve().parents[1] / "templates"
     rendered: list[tuple[Path, str, dict[str, Any], Path | None, str | None]] = []
     for screen_id, asset in confirmed:
-        opaque = str(asset["category"]).lower() in OPAQUE_CATEGORIES
+        opaque = not asset.get("needs_transparency", str(asset["category"]).lower() not in OPAQUE_CATEGORIES)
         contract_destination: Path | None = None
         contract_content: str | None = None
         key_color = ""
@@ -423,6 +442,8 @@ def _write_prompts_open(root: Path, assets_dir: Path, assets_fd: int, context: d
                 reference_bytes, _ = _confined_regular_bytes(assets_fd, tuple(reference.relative_to(assets_dir).parts))
                 with Image.open(io.BytesIO(reference_bytes)) as crop:
                     selection = select_key_color(crop, list(asset.get("material_risks", [])))
+                    if key_color_choice:
+                        selection = apply_key_color_choice(selection, key_color_choice)
             except OSError as exc:
                 raise AssetPromptError(f"unable to analyze reference crop: {asset['reference_crop']}") from exc
             if selection["status"] != "selected":
@@ -535,7 +556,7 @@ def _write_prompts_open(root: Path, assets_dir: Path, assets_fd: int, context: d
     return records
 
 
-def write_prompts(project_root: Path) -> list[dict[str, Any]]:
+def write_prompts(project_root: Path, key_color_choice: str = "") -> list[dict[str, Any]]:
     root = Path(os.path.abspath(project_root.expanduser()))
     opened: list[int] = []
     context: dict[str, Any] = {"dir_fds": {}}
@@ -543,7 +564,7 @@ def write_prompts(project_root: Path) -> list[dict[str, Any]]:
         root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)); opened.append(root_fd)
         pixsembly_fd = os.open(".pixsembly", os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0), dir_fd=root_fd); opened.append(pixsembly_fd)
         assets_fd = os.open("assets", os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0), dir_fd=pixsembly_fd); opened.append(assets_fd)
-        return _write_prompts_open(root, root / ".pixsembly/assets", assets_fd, context)
+        return _write_prompts_open(root, root / ".pixsembly/assets", assets_fd, context, key_color_choice)
     finally:
         for fd in reversed(opened):
             try: os.close(fd)
@@ -559,13 +580,14 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     write = commands.add_parser("write-prompts", help="write confirmed asset prompts")
     write.add_argument("--project-root", type=Path, required=True)
+    write.add_argument("--key-color", default="", help="explicit measured-safe palette color approval")
     return parser
 
 
 def cli_main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        records = write_prompts(args.project_root)
+        records = write_prompts(args.project_root, args.key_color)
         print(json.dumps({"written": len(records)}, sort_keys=True))
         return 0
     except (AssetPromptError, OSError, KeyError, ValueError, TypeError) as exc:

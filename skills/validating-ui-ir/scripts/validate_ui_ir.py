@@ -462,6 +462,15 @@ def validate_ui_ir(project_root: Path, ui_ir_path: Path, screen_id: str) -> Path
     report = {"schema_version": "1.0", "screen_id": screen_id, "valid": not report_errors,
               "source_path": source.relative_to(root).as_posix(), "source_checksum": source_checksum, "errors": report_errors}
     destination = root / ".pixsembly/ui-ir/validation" / f"{screen_id}.json"; atomic_create(destination, report)
+    if report["valid"]:
+        manifest = {"schema_version": "1.0", "stage": "ui-ir", "status": "completed", "mode": "interactive",
+            "revision": 1, "inputs": [], "outputs": [
+                {"kind": "ui_ir", "status": "completed", "path": source.relative_to(root / ".pixsembly").as_posix(), "checksum": source_checksum},
+                {"kind": "ui_ir_validation", "status": "completed", "path": destination.relative_to(root / ".pixsembly").as_posix(), "checksum": sha256_bytes(destination.read_bytes())}],
+            "approval": {"required": False, "status": "not_required", "approved_by": None},
+            "errors": [], "created_by": "validating-ui-ir"}
+        manifest_path = root / ".pixsembly/ui-ir/manifest.json"
+        manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     return destination
 
 

@@ -316,8 +316,12 @@ def generate_set(
         }
         records.append(record)
         manifest_inputs.append({"path": _project_path(project_root, prompt_path), "sha256": _sha256(prompt_path)})
+        manifest_outputs.append({"kind": "design_prompt", "status": "completed",
+            "path": _project_path(project_root, prompt_path), "checksum": _sha256(prompt_path)})
         for artifact in (final_path, metadata_path):
             manifest_outputs.append({"path": _project_path(project_root, artifact), "sha256": _sha256(artifact)})
+        manifest_outputs.append({"kind": "ui_mockup", "status": "completed", "screen_id": screen_id,
+            "revision": revision, "path": _project_path(project_root, final_path), "checksum": _sha256(final_path)})
 
     manifest = {
         "schema_version": "1.0",

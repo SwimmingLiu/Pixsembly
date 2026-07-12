@@ -17,7 +17,7 @@ from typing import Any
 SAFE_SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 PLAN_KEYS = {"schema_version", "stage", "status", "review_round", "project_name", "screens"}
 SCREEN_KEYS = {"id", "source_image", "width", "height", "checksum", "assets", "candidate_decisions"}
-ASSET_KEYS = {"id", "label", "category", "status", "directive", "rationale", "storage", "reference_crop", "history", "source_bbox"}
+ASSET_KEYS = {"id", "label", "category", "status", "directive", "rationale", "storage", "reference_crop", "history", "source_bbox", "material_risks", "needs_transparency"}
 MANIFEST_KEYS = {"schema_version", "stage", "status", "mode", "revision", "inputs", "outputs", "approval", "errors", "created_by"}
 OPAQUE_CATEGORIES = {"full_bleed", "full-bleed", "background_image", "full_bleed_background"}
 CHECKSUM = re.compile(r"^sha256:[0-9a-f]{64}$")
@@ -274,7 +274,7 @@ def validate_plan(plan: dict[str, Any], project_root: Path) -> list[tuple[str, d
             require_text(decision["directive"], "candidate_decision.directive")
             validate_history(decision["history"], "candidate_decision.history")
         for asset in screen["assets"]:
-            required_asset = ASSET_KEYS - {"source_bbox"}
+            required_asset = ASSET_KEYS - {"source_bbox", "material_risks", "needs_transparency"}
             if not isinstance(asset, dict) or not required_asset.issubset(asset) or not set(asset).issubset(ASSET_KEYS):
                 raise AssetPromptError("asset has unsupported fields")
             asset_id = require_slug(asset.get("id"), "asset.id")

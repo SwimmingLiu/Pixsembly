@@ -146,14 +146,17 @@ def confirmed_mockup(manifest: dict[str, Any], screen_id: str) -> dict[str, str]
     matches = []
     pattern = re.compile(rf"^design/mockups/{re.escape(screen_id)}/[1-9][0-9]*\.png$")
     for record in manifest["outputs"]:
-        if not isinstance(record, dict) or set(record) != {"path", "sha256"}:
+        if not isinstance(record, dict):
             continue
-        if pattern.fullmatch(str(record.get("path", ""))) and re.fullmatch(r"[0-9a-f]{64}", str(record.get("sha256", ""))):
-            matches.append(record)
+        checksum = record.get("checksum") if record.get("kind") == "ui_mockup" else record.get("sha256")
+        checksum = "sha256:" + checksum if isinstance(checksum, str) and re.fullmatch(r"[0-9a-f]{64}", checksum) else checksum
+        if pattern.fullmatch(str(record.get("path", ""))) and CHECKSUM.fullmatch(str(checksum)):
+            matches.append({"path": record["path"], "checksum": checksum})
+    matches = list({(item["path"], item["checksum"]): item for item in matches}.values())
     if len(matches) != 1:
         raise UiIrError(f"confirmed mockup missing or duplicated: {screen_id}")
     record = matches[0]
-    return {"path": record["path"], "checksum": "sha256:" + record["sha256"]}
+    return record
 
 
 def reject_reserved(value: Any) -> None:
