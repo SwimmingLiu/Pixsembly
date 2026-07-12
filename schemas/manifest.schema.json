@@ -12,9 +12,44 @@
     "revision": {"type": "integer", "minimum": 0},
     "inputs": {"type": "array"},
     "outputs": {"type": "array"},
-    "approval": {},
+    "approval": {
+      "type": "object",
+      "required": ["required", "status", "approved_by"],
+      "properties": {
+        "required": {"type": "boolean"},
+        "status": {"enum": ["not_required", "pending", "approved", "rejected"]},
+        "approved_by": {"type": ["string", "null"]}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"required": {"const": false}}, "required": ["required"]},
+          "then": {"properties": {"status": {"const": "not_required"}, "approved_by": {"type": "null"}}}
+        },
+        {
+          "if": {"properties": {"status": {"const": "pending"}}, "required": ["status"]},
+          "then": {"properties": {"required": {"const": true}, "approved_by": {"type": "null"}}}
+        },
+        {
+          "if": {"properties": {"status": {"const": "approved"}}, "required": ["status"]},
+          "then": {"properties": {"required": {"const": true}, "approved_by": {"type": "string", "minLength": 1}}}
+        }
+      ],
+      "additionalProperties": false
+    },
     "errors": {"type": "array"},
     "created_by": {"type": "string"}
   },
-  "additionalProperties": true
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "mode": {"const": "automatic"},
+          "approval": {"properties": {"status": {"const": "approved"}}, "required": ["status"]}
+        },
+        "required": ["mode", "approval"]
+      },
+      "then": {"properties": {"approval": {"properties": {"approved_by": {"const": "automation"}}}}}
+    }
+  ],
+  "additionalProperties": false
 }

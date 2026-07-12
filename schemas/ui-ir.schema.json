@@ -3,10 +3,19 @@
   "$id": "https://pixsembly.dev/schemas/ui-ir.schema.json",
   "title": "Pixsembly UI Intermediate Representation",
   "type": "object",
+  "required": ["schema_version", "project", "screen", "viewport", "breakpoints", "design_tokens", "component_tree", "asset_bindings", "interactions", "confidence", "source_references"],
   "properties": {
     "schema_version": {"type": "string"},
-    "root": {"type": "object"},
-    "components": {"type": "array", "items": {"type": "object"}}
+    "project": {"type": "object"},
+    "screen": {"type": "object"},
+    "viewport": {"type": "object"},
+    "breakpoints": {"type": "array", "items": {"type": "object"}},
+    "design_tokens": {"type": "object"},
+    "component_tree": {"type": "object"},
+    "asset_bindings": {"type": "array", "items": {"type": "object"}},
+    "interactions": {"type": "array", "items": {"type": "object"}},
+    "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+    "source_references": {"type": "array", "items": {"type": "object"}}
   },
-  "additionalProperties": true
+  "additionalProperties": false
 }

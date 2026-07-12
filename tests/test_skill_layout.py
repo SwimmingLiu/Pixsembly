@@ -20,6 +20,29 @@ class SkillLayoutTests(unittest.TestCase):
                 self.assertEqual(value["$schema"], "https://json-schema.org/draft/2020-12/schema")
                 self.assertEqual(value["type"], "object")
 
+    def test_artifact_schemas_require_the_approved_top_level_contracts(self):
+        expected = {
+            "design-brief": {"schema_version", "project", "screens", "mode", "references"},
+            "assets-plan": {"stage", "status", "review_round", "project_name", "screens"},
+            "ui-ir": {
+                "schema_version", "project", "screen", "viewport", "breakpoints",
+                "design_tokens", "component_tree", "asset_bindings", "interactions",
+                "confidence", "source_references",
+            },
+        }
+        for name, required in expected.items():
+            with self.subTest(name=name):
+                schema = json.loads((ROOT / "schemas" / f"{name}.schema.json").read_text(encoding="utf-8"))
+                self.assertEqual(set(schema["required"]), required)
+                self.assertIs(schema["additionalProperties"], False)
+
+    def test_manifest_schema_matches_python_approval_contract(self):
+        schema = json.loads((ROOT / "schemas/manifest.schema.json").read_text(encoding="utf-8"))
+        approval = schema["properties"]["approval"]
+        self.assertEqual(set(approval["required"]), {"required", "status", "approved_by"})
+        self.assertIs(approval["additionalProperties"], False)
+        self.assertIn("allOf", schema)
+
 
 if __name__ == "__main__":
     unittest.main()

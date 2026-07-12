@@ -23,7 +23,7 @@ def manifest(stage="design", status="not_started", revision=0):
         "revision": revision,
         "inputs": [],
         "outputs": [],
-        "approval": None,
+        "approval": {"required": False, "status": "not_required", "approved_by": None},
         "errors": [],
         "created_by": "test",
     }
@@ -45,6 +45,46 @@ class ContractTests(unittest.TestCase):
                 candidate[field] = value
                 with self.assertRaises(ValueError):
                     validate_manifest(candidate)
+
+    def test_manifest_rejects_wrong_container_and_revision_types(self):
+        invalid_values = {
+            "revision": [True, -1, "1"],
+            "inputs": [{}, None],
+            "outputs": [{}, None],
+            "errors": [{}, None],
+            "approval": [None, [], "pending"],
+        }
+        for field, values in invalid_values.items():
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    candidate = manifest()
+                    candidate[field] = value
+                    with self.assertRaises(ValueError):
+                        validate_manifest(candidate)
+
+    def test_approval_has_required_shape_and_consistent_status(self):
+        invalid_approvals = [
+            {},
+            {"required": True, "status": "pending", "approved_by": "user"},
+            {"required": False, "status": "approved", "approved_by": "user"},
+            {"required": True, "status": "unknown", "approved_by": None},
+        ]
+        for approval in invalid_approvals:
+            with self.subTest(approval=approval):
+                candidate = manifest()
+                candidate["approval"] = approval
+                with self.assertRaises(ValueError):
+                    validate_manifest(candidate)
+
+    def test_automatic_approved_manifest_requires_automation_approver(self):
+        candidate = manifest()
+        candidate["mode"] = "automatic"
+        candidate["approval"] = {"required": True, "status": "approved", "approved_by": "user"}
+        with self.assertRaises(ValueError):
+            validate_manifest(candidate)
+
+        candidate["approval"]["approved_by"] = "automation"
+        validate_manifest(candidate)
 
     def test_transition_returns_a_new_incremented_manifest(self):
         original = manifest()

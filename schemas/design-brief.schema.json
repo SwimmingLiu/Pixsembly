@@ -3,11 +3,13 @@
   "$id": "https://pixsembly.dev/schemas/design-brief.schema.json",
   "title": "Pixsembly Design Brief",
   "type": "object",
+  "required": ["schema_version", "project", "screens", "mode", "references"],
   "properties": {
     "schema_version": {"type": "string"},
-    "summary": {"type": "string"},
-    "references": {"type": "array"},
-    "requirements": {"type": "array"}
+    "project": {"type": "object"},
+    "screens": {"type": "array", "minItems": 1, "items": {"type": "object"}},
+    "mode": {"enum": ["interactive", "automatic"]},
+    "references": {"type": "array", "items": {"type": "object"}}
   },
-  "additionalProperties": true
+  "additionalProperties": false
 }

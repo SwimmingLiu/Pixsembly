@@ -14,6 +14,8 @@ LIFECYCLE_STATES = frozenset(
     {"not_started", "running", "awaiting_approval", "completed", "failed", "stale"}
 )
 MODES = frozenset({"interactive", "automatic"})
+APPROVAL_STATES = frozenset({"not_required", "pending", "approved", "rejected"})
+APPROVAL_FIELDS = frozenset({"required", "status", "approved_by"})
 REQUIRED_MANIFEST_FIELDS = frozenset(
     {
         "schema_version",
@@ -73,6 +75,32 @@ def validate_manifest(value: dict) -> None:
         raise ValueError(f"unsupported manifest status: {value['status']!r}")
     if value["mode"] not in MODES:
         raise ValueError(f"unsupported manifest mode: {value['mode']!r}")
+    if not isinstance(value["revision"], int) or isinstance(value["revision"], bool) or value["revision"] < 0:
+        raise ValueError("manifest revision must be a non-negative integer")
+    for field in ("inputs", "outputs", "errors"):
+        if not isinstance(value[field], list):
+            raise ValueError(f"manifest {field} must be an array")
+
+    approval = value["approval"]
+    if not isinstance(approval, dict):
+        raise ValueError("manifest approval must be an object")
+    if set(approval) != APPROVAL_FIELDS:
+        raise ValueError("manifest approval must contain only required, status, and approved_by")
+    if not isinstance(approval["required"], bool):
+        raise ValueError("manifest approval.required must be a boolean")
+    if approval["status"] not in APPROVAL_STATES:
+        raise ValueError(f"unsupported approval status: {approval['status']!r}")
+    if approval["approved_by"] is not None and not isinstance(approval["approved_by"], str):
+        raise ValueError("manifest approval.approved_by must be a string or null")
+    if not approval["required"]:
+        if approval["status"] != "not_required" or approval["approved_by"] is not None:
+            raise ValueError("non-required approval must be not_required with no approver")
+    elif approval["status"] == "pending" and approval["approved_by"] is not None:
+        raise ValueError("pending approval cannot have an approver")
+    elif approval["status"] == "approved" and not approval["approved_by"]:
+        raise ValueError("approved approval must name an approver")
+    if value["mode"] == "automatic" and approval["status"] == "approved" and approval["approved_by"] != "automation":
+        raise ValueError("automatic approval must be approved_by automation")
 
 
 def transition_manifest(value: dict, status: str, *, error: dict | None = None) -> dict:
