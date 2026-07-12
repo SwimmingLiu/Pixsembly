@@ -1,0 +1,23 @@
+{
+  "schema_version": "1.0",
+  "project": {"id": "acme", "name": "Acme"},
+  "screen": {"id": "home", "name": "Home"},
+  "viewport": {"width": 800, "height": 600, "unit": "px"},
+  "breakpoints": [{"id": "mobile", "max_width": 767}],
+  "design_tokens": {
+    "colors": {"surface": "#ffffff", "text": "#17212b", "accent": "#6750a4"},
+    "spacing": {"section": 16},
+    "typography": {"display": {"family": "Inter", "size": 24, "weight": 700}},
+    "radii": {"card": 8}
+  },
+  "component_tree": {"id": "home-page", "type": "page", "layout": {"mode": "flow", "direction": "column"}, "children": [{"id": "title", "type": "heading", "text": "Ship clearer analytics"}]},
+  "asset_bindings": [],
+  "interactions": [],
+  "confidence": 1.0,
+  "source_references": [{
+    "id": "mockup-home-r1",
+    "kind": "confirmed_mockup",
+    "path": "design/mockups/home/1.png",
+    "checksum": "sha256:68feb362078bd93488d543fd9e6594a5a913176b74587a0cd0d6bebd7857513b"
+  }]
+}

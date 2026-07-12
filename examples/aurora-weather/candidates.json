@@ -1,0 +1,10 @@
+{
+  "screen_id": "home",
+  "assets": [{
+    "id": "aurora-hero",
+    "label": "Aurora over mountains",
+    "category": "complex_visual",
+    "rationale": "The organic luminous aurora needs a reusable image asset.",
+    "source_bbox": {"x": 12, "y": 10, "width": 56, "height": 42}
+  }]
+}

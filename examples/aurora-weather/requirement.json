@@ -1,0 +1,17 @@
+{
+  "schema_version": "1.0",
+  "project": {
+    "name": "Aurora Weather",
+    "purpose": "Show the current weather and aurora outlook",
+    "style": "Midnight dashboard using #08152f and aurora green"
+  },
+  "screens": [{
+    "id": "home",
+    "name": "Aurora forecast",
+    "viewport": "desktop",
+    "business_goal": "Explain tonight's aurora visibility",
+    "real_content": {"headline": "Aurora tonight", "cta": "View hourly forecast"}
+  }],
+  "mode": "interactive",
+  "references": []
+}
