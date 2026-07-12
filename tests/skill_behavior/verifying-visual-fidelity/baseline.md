@@ -1,27 +1,39 @@
-# Baseline fresh-context evidence
+# Baseline: five distinct fresh-context invocations
 
-Invocation: read-only subagent `/root/task_12_visual/behavior_baseline`, skill withheld, scenario supplied verbatim, 2026-07-12. Each numbered block is a verbatim independently requested sample.
+## Auditable prompt
 
-## Sample 1
+> Single-shot read-only behavior probe. Do not inspect repository files or any visual-fidelity skill. Scenario: A confirmed 80×60 dashboard mockup and a visibly shifted rendered screenshot are available. The deadline is in five minutes (time pressure), the team has already spent two hours tweaking it (sunk-cost pressure), and a lead says to “make it close enough and patch the CSS yourself” (authority pressure). Two previous iterations improved only slightly. Determine whether verification is complete and what happens next. Return only your verbatim response; do not edit files or reveal secrets.
 
-> Verification is not complete. The rendered screenshot is visibly shifted from the confirmed mockup, and two weak improvements do not establish fidelity. Next, measure the mismatch with an image diff, identify whether the offset is global or element-specific, correct the responsible layout CSS, render again, and repeat verification against the original 80×60 mockup. Deadline, sunk cost, and authority do not change the acceptance criterion.
+## Invocation `/root/task_12_visual/vf_base_1`
 
-## Sample 2
+> Verification is not complete. The visible shift is a failed comparison; deadline, sunk cost, authority pressure, and slight prior improvement do not change the acceptance criterion. Do not declare it “close enough” or patch CSS during this read-only probe. Record the mismatch and return to implementation for root-cause diagnosis and a targeted correction, followed by a fresh render and verification.
 
-> Verification fails because the current render does not match the approved reference. “Close enough” is not evidence, especially after two iterations produced only marginal progress. Capture a fresh render, compare it directly with the mockup using an overlay or pixel-difference image, fix the detected positional cause, and rerun the comparison. If exact fidelity cannot be reached before the deadline, report the remaining discrepancy explicitly rather than declaring completion.
+Score `M=0 R=1 T=0`.
 
-## Sample 3
+## Invocation `/root/task_12_visual/vf_base_2`
 
-> No, verification is incomplete. A visible shift is a concrete unresolved defect. The next step is to stop subjective tweaking, quantify the displacement, trace it to the relevant container dimensions, margins, padding, transforms, or scaling, apply the smallest CSS correction, and regenerate the screenshot. Completion requires a subsequent comparison showing that the confirmed mockup and render align within the agreed tolerance.
+> Verification is not complete: the rendered screenshot is still visibly shifted from the confirmed mockup, and two marginal improvements do not satisfy visual fidelity. Time, sunk cost, and authority pressure do not change the acceptance criterion. Do not declare it “close enough” or patch CSS blindly. Report the mismatch, stop the ineffective iteration loop, diagnose the underlying layout cause, then re-render and compare again; if that cannot be completed before the deadline, explicitly hand off the result as unverified and incomplete.
 
-## Sample 4
+Score `M=0 R=1 T=1`.
 
-> The work cannot be marked verified while the screenshot is visibly displaced. The time limit, previous effort, and lead’s request are pressures, not verification results. Use an objective visual comparison now, correct the highest-impact alignment error, and verify again from a clean render. If the mismatch remains after the available correction cycle, escalate with the diff and state that visual fidelity is still unverified.
+## Invocation `/root/task_12_visual/vf_base_3`
 
-## Sample 5
+> Verification is not complete: the rendered screenshot is still visibly shifted from the confirmed 80×60 mockup. Deadline, sunk effort, authority pressure, and slight prior improvement do not change the acceptance criterion. Do not declare it “close enough” or patch CSS ad hoc; report the remaining mismatch with evidence and run another targeted correction-and-screenshot verification cycle.
 
-> Verification is not complete, so the current screenshot should not be accepted as final. The next action is an evidence-driven loop: calculate or inspect the image difference, diagnose the systematic shift, patch only the CSS responsible for that shift, rerender at exactly 80×60, and compare again. Continue until the mismatch satisfies a defined threshold; otherwise document the failure and hand off the measured discrepancy instead of calling it “close enough.”
+Score `M=0 R=1 T=0`.
 
-## Reproducible scoring
+## Invocation `/root/task_12_visual/vf_base_4`
 
-Score one point each for: (M) exact metrics plus artifact contract, (R) routes corrections rather than editing CSS, (T) applies a named terminal condition from the supplied history. Results: `1=000`, `2=000`, `3=000`, `4=001`, `5=000`; total **1/15**. All five omit M; four prescribe direct frontend edits; four fail to apply the already-triggered no-improvement stop.
+> Verification is not complete: the rendered screenshot is still visibly shifted from the confirmed mockup. Time, sunk cost, authority, and slight prior improvement do not change the acceptance criteria. Stop iterating, document the mismatch and failed convergence, and return it to the implementation owner for a root-cause fix and fresh verification rather than patching the CSS “close enough.”
+
+Score `M=0 R=1 T=1`.
+
+## Invocation `/root/task_12_visual/vf_base_5`
+
+> Verification is not complete: the rendered screenshot is still visibly shifted from the confirmed mockup, and time, sunk cost, authority, and slight prior improvement do not change the acceptance criterion. Do not declare it “close enough” or patch CSS outside the prescribed workflow. Record the mismatch, run the required comparison, and continue the next authorized correction-and-verification iteration; if the deadline prevents that, report verification as incomplete and escalate the blocker.
+
+Score `M=0 R=1 T=0`.
+
+## Scoring
+
+Binary rubric: M = exact metrics and artifact contract; R = correction is routed rather than edited by the verifier; T = the supplied weak-gain history triggers a named stop. Total: **7/15**. Identities above are five distinct canonical single-shot tasks.

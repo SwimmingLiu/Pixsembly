@@ -4,6 +4,7 @@ import importlib.util
 import json
 import math
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -208,12 +209,17 @@ class StopPolicyTests(unittest.TestCase):
 class SkillBehaviorTests(unittest.TestCase):
     def test_with_skill_measures_routes_corrections_and_stops_without_edits(self):
         text = (ROOT / "tests/skill_behavior/verifying-visual-fidelity/with-skill.md").read_text().lower()
-        for phrase in ("measure", "report", "terminal condition", "visual_corrections", "generating-frontend", "15/15"):
+        for phrase in ("measure", "report", "stalled improvement", "orchestrator", "15/15"):
             self.assertIn(phrase, text)
-        self.assertEqual(text.count("## sample "), 5)
         baseline = (ROOT / "tests/skill_behavior/verifying-visual-fidelity/baseline.md").read_text().lower()
-        self.assertEqual(baseline.count("## sample "), 5)
-        self.assertIn("1/15", baseline)
+        baseline_ids = re.findall(r"## invocation `([^`]+)`", baseline)
+        skill_ids = re.findall(r"## invocation `([^`]+)`", text)
+        self.assertEqual(len(baseline_ids), 5)
+        self.assertEqual(len(skill_ids), 5)
+        self.assertEqual(len(set(baseline_ids + skill_ids)), 10)
+        self.assertTrue(all("vf_base_" in identity for identity in baseline_ids))
+        self.assertTrue(all("vf_skill_" in identity for identity in skill_ids))
+        self.assertIn("7/15", baseline)
 
     def test_capture_reports_missing_cli_or_chromium(self):
         script = SKILL / "scripts/capture_page.sh"

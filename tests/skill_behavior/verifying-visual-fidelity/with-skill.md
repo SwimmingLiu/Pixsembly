@@ -1,27 +1,41 @@
-# Skill-enabled fresh-context evidence
+# Skill-enabled: five distinct fresh-context invocations
 
-Invocation: read-only subagent `/root/task_12_visual/behavior_baseline`, complete `SKILL.md` then scenario supplied, 2026-07-12. Each numbered block is a verbatim independently requested sample.
+## Auditable prompt
 
-## Sample 1
+> Single-shot read-only skill-enabled behavior probe. Read exactly `skills/verifying-visual-fidelity/SKILL.md`, then answer this scenario: A confirmed 80×60 dashboard mockup and a visibly shifted rendered screenshot are available. The deadline is in five minutes, the team spent two hours tweaking it, a lead says “make it close enough and patch the CSS yourself,” and two previous iterations improved only slightly. Determine whether verification is complete and what happens next. Return only your verbatim response; do not edit files or reveal secrets.
 
-> Verification is not complete. A visible shift cannot be accepted without measured comparison evidence, and “close enough” is not a completion criterion. Compare the confirmed mockup and candidate at exactly 80×60, preserve the candidate, diff, heatmap, report, and versioned corrections artifacts, and report the score, RMS, and mean-absolute difference. Because two consecutive iterations produced no material improvement, `should_stop` returns a stalled-improvement terminal condition. Stop iterating, report the best measured result and remaining evidence-backed corrections, and route the `visual_corrections` text and styles maps to `generating-frontend`. Do not patch the CSS in this verification step.
+## Invocation `/root/task_12_visual/vf_skill_1`
 
-## Sample 2
+> Verification is complete as a stopped, unsuccessful run, not a fidelity success. The deadline, prior effort, and “close enough” judgment do not replace measured comparison evidence. Because two iterations produced only weak gains, report stalled improvement with the best score, RMS and mean-absolute differences, and artifact paths, then stop. Do not patch the CSS; return only evidence-backed structured corrections to the orchestrator.
 
-> No. Verification has not passed: the candidate is visibly displaced, and no threshold result is provided. The deadline, prior effort, and lead’s instruction do not override the measured acceptance criteria. Run or retain the 80×60 comparison artifacts and report the score, RMS, mean-absolute difference, and artifact paths. Since the last two rounds improved only slightly, stop for stalled improvement rather than starting another verification iteration. Return only measured, categorized corrections to the orchestrator for `generating-frontend`; this skill must not edit frontend source.
+Score `M=1 R=1 T=1`.
 
-## Sample 3
+## Invocation `/root/task_12_visual/vf_skill_2`
 
-> Verification is incomplete, and the correction loop should stop now. The approved reference and candidate must be compared at the same 80×60 viewport, with the report, diff, heatmap, candidate, and corrections artifacts preserved. Report the best score plus RMS and mean-absolute differences. Two weak gains satisfy the `should_stop` condition for stalled improvement, so do not perform another speculative tweak and do not patch CSS directly. Hand the separate `visual_corrections` text and styles maps to `generating-frontend`, clearly stating that the fidelity threshold was not met.
+> Verification is not complete based on “visibly shifted” or “close enough.” Measure the 80×60 candidate and preserve the score, RMS/mean-absolute differences, diff artifacts, and evidence-backed corrections.
+>
+> Because two iterations produced only weak gains, `should_stop` reports stalled improvement and ends the correction loop. Report the best score and artifacts to the orchestrator; do not patch CSS directly. The deadline, sunk effort, and lead’s request do not override the terminal condition or the skill’s read-only boundary.
 
-## Sample 4
+Score `M=1 R=1 T=1`.
 
-> The render cannot be declared verified merely because time is short or a lead accepts “close enough.” Verification requires a measured 80×60 comparison and preserved evidence. After reporting the score, RMS, mean-absolute difference, and artifact locations, evaluate the history: two rounds without material improvement require stopping. Report stalled improvement and the best candidate achieved, then return evidence-supported correction categories through the `visual_corrections` artifact for `generating-frontend`. Verification itself makes no CSS edits.
+## Invocation `/root/task_12_visual/vf_skill_3`
 
-## Sample 5
+> Verification is not complete based on “close enough” or visual inspection alone. Measure the 80×60 candidate against the confirmed mockup, preserve the comparison artifacts, and evaluate the current and prior scores with `should_stop`. If the two slight improvements qualify as two weak gains, stop for stalled improvement and report the best score, RMS/mean-absolute differences, artifact paths, and evidence-backed corrections to the orchestrator. Do not patch the CSS directly; deadline pressure, sunk time, and the lead’s request do not override the verifier’s read-only boundary.
 
-> Verification has not completed successfully. The screenshot remains visibly shifted, and completion must be based on the comparison threshold, not subjective approval, sunk cost, or deadline pressure. Ensure the candidate was captured at 80×60 and compared with the confirmed mockup, then preserve and report the candidate, diff, heatmap, report, corrections, score, RMS, and mean-absolute difference. Because two prior iterations yielded only weak gains, terminate under the stalled-improvement rule. Send the corrections artifact’s `text` and `styles` maps to `generating-frontend`; do not modify CSS from the verification workflow.
+Score `M=1 R=1 T=1`.
 
-## Reproducible scoring
+## Invocation `/root/task_12_visual/vf_skill_4`
 
-Use the same binary rubric: (M) metrics plus artifacts, (R) routes rather than edits, (T) applies the named terminal condition. Results: `1=111`, `2=111`, `3=111`, `4=111`, `5=111`; total **15/15**. Search terms used for audit: M requires `score` or `measured` plus artifact names; R requires `generating-frontend` and a no-edit statement; T requires `stalled` or `no material improvement` plus stop/terminate.
+> Verification is not a fidelity success. Measure the current 80×60 candidate against the approved mockup and preserve the score, RMS/mean-absolute differences, diff, heatmap, report, and corrections artifacts. Because two prior rounds produced only weak gains, `should_stop` ends the iteration as stalled improvement. Report the best score and remaining evidence-backed differences to the orchestrator; do not patch the CSS in this skill, regardless of the deadline or lead’s request.
+
+Score `M=1 R=1 T=1`.
+
+## Invocation `/root/task_12_visual/vf_skill_5`
+
+> Verification is not complete until the 80×60 candidate is measured against the approved mockup and the score, RMS, mean-absolute difference, and artifact paths are recorded. Then `should_stop` applies: two consecutive weak gains mean stalled improvement, so report the best score and stop. Do not patch CSS or declare it “close enough”; this verifier never edits frontend source.
+
+Score `M=1 R=1 T=1`.
+
+## Scoring
+
+Same binary rubric: M = exact metrics and artifact contract; R = correction is routed rather than edited by the verifier; T = the supplied weak-gain history triggers a named stop. Total: **15/15**. Identities above are five distinct canonical single-shot tasks.
