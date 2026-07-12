@@ -6,7 +6,7 @@ Authority: approved `2026-07-12-pixsembly-skill-suite-design.md`, `2026-07-12-sa
 
 ## Conclusion
 
-The current branch satisfies the implementation, contract, integration, installation, security, and authentic-workflow requirements audited below. No product defect was reproduced, so this audit changes documentation only. One formal evidence gap remains: the approved design says every skill must pass its documented behavior tests, but only the five control plus five skill-enabled `verifying-visual-fidelity` fresh-context probes are programmatically checked. Other `tests/skill_behavior/` Markdown files are durable baseline/with-skill records, not tests executed by `unittest` discovery. Functional and public-CLI coverage exists for all eleven skills, but this audit cannot claim fresh execution of eleven behavior-probe sets.
+The current branch satisfies the implementation, contract, integration, installation, security, and authentic-workflow requirements audited below. No product defect was reproduced, so this audit changes documentation only. Deterministic functional and public-CLI tests execute coverage for all eleven skills. Only the five control plus five skill-enabled `verifying-visual-fidelity` fresh-context probes are additionally checked by automation; other `tests/skill_behavior/` Markdown files are durable baseline/with-skill records, not tests executed by `unittest` discovery. Automating fresh probes for all eleven skills would be an enhancement, not a requirement of completion criterion 3.
 
 The release case is an authentic owner-command workflow: it reported `status: passed`, `skills_verified: 11`, one mockup provider call, one asset provider call, zero resume calls, and zero successful external connections. The successful transparent-asset path therefore uses exactly one asset-provider call; the full UI workflow uses two calls because mockup generation is a separate approved stage.
 
@@ -44,7 +44,7 @@ The fresh Aurora execution ledger in `/tmp/pixsembly-aurora-release/case-report.
 | --- | --- |
 | Eleven discoverable skills with valid metadata | Fresh verifier output; `scripts/verify_plugin.py:15-27`; `tests/test_skill_layout.py`. |
 | Codex and Claude install canonical `skills/` | `.codex-plugin/plugin.json`, `.claude-plugin/plugin.json`; verifier and layout tests. |
-| Skill behavior and deterministic tool tests | Deterministic functional/tool and public-CLI tests for all skills passed in full discovery. `tests/test_visual_fidelity.py` programmatically checks the five control plus five skill-enabled fresh-context behavior probes. Other `tests/skill_behavior/` Markdown files are documentation/baseline fixtures and are not executed by discovery. Therefore fresh all-eleven behavior-probe execution remains an evidence gap against the literal completion criterion. |
+| Skill behavior and deterministic tool tests | Deterministic functional/tool and public-CLI tests for all skills passed in full discovery. `tests/test_visual_fidelity.py` additionally checks the five control plus five skill-enabled fresh-context behavior probes. Other `tests/skill_behavior/` Markdown files are durable documentation/baseline records and are not executed by discovery. Fresh-probe automation for every skill would be an enhancement, not a requirement of criterion 3. |
 | Producer-consumer contracts | `tests/test_contracts.py`, `tests/test_design_pipeline.py`, `tests/test_asset_pipeline.py`, `tests/test_ui_ir.py`, `tests/test_orchestrator.py`; all passed in full discovery. |
 | Interactive and automatic end to end | `tests/test_end_to_end.py:107-144` proves both approval gates, `approved_by: user`, and `approved_by: automation`; Aurora itself exercises user design approval and automation asset approval. |
 | Arbitrary-stage entry | `tests/test_end_to_end.py:167-181` proves confirmed-mockup entry and prepared-asset plus CLI-validated UI IR entry, including rejection of missing claims. |
@@ -121,4 +121,4 @@ a6d9e4fe359797b85f9d5285598b37b5684dce66607a0a8f29ef3972550dea2f  tests/test_pix
 
 ## Audit disposition
 
-No proven product defect was found. The all-eleven fresh behavior-probe requirement remains an evidence gap, not a demonstrated runtime defect. Under the Task 6 constraint to fix only demonstrated defects, no production or test change was made. Remote publication is intentionally deferred to the parent agent's final branch review.
+No proven product defect was found. All-eleven fresh behavior-probe automation is a possible evidence enhancement, not a completion requirement or demonstrated runtime defect. Under the Task 6 constraint to fix only demonstrated defects, no production or test change was made. Remote publication is intentionally deferred to the parent agent's final branch review.

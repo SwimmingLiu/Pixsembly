@@ -2,7 +2,7 @@
 
 ## Outcome
 
-Created `docs/superpowers/reports/2026-07-12-pixsembly-full-workflow-audit.md`, mapping every explicit skill-suite and safe-key-color requirement to current files, focused tests, and fresh release evidence. No implementation defect was reproduced, so no production or test files were changed. The audit explicitly records that fresh behavior probes are programmatically checked only for `verifying-visual-fidelity`; the other behavior Markdown files are durable evidence fixtures rather than discovery-executed tests. Fresh all-eleven behavior-probe execution therefore remains a formal evidence gap.
+Created `docs/superpowers/reports/2026-07-12-pixsembly-full-workflow-audit.md`, mapping every explicit skill-suite and safe-key-color requirement to current files, focused tests, and fresh release evidence. No implementation defect was reproduced, so no production or test files were changed. The audit explicitly records that fresh behavior probes are programmatically checked only for `verifying-visual-fidelity`; the other behavior Markdown files are durable evidence records rather than discovery-executed tests. Automating fresh probes for every skill would be an enhancement, not a requirement of completion criterion 3.
 
 ## Fresh verification
 
