@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from PIL import Image
 
@@ -268,7 +269,7 @@ class AssetPromptTests(unittest.TestCase):
         def asset(asset_id: str, status: str, category: str, label: str) -> dict:
             return {
                 "id": asset_id, "label": label, "category": category, "status": status,
-                "directive": "ai_suggested", "rationale": f"Render {label}.",
+                "directive": "ai_candidate", "rationale": f"Render {label}.",
                 "storage": {"final_path": f"assets/generated/dashboard/{asset_id}.png"},
                 "reference_crop": f"assets/refs/dashboard/{asset_id}-crop.png",
                 "history": [{"round": 1, "action": status, "note": "review"}],
@@ -373,6 +374,90 @@ class AssetPromptTests(unittest.TestCase):
         help_text = self.prompts.build_parser().format_help()
         self.assertIn("write-prompts", help_text)
         self.assertNotIn("generate", help_text)
+
+    def test_malformed_public_plan_shapes_write_nothing(self):
+        mutations = [
+            lambda plan: plan["screens"][0].update(width=True),
+            lambda plan: plan["screens"][0].update(checksum="not-a-checksum"),
+            lambda plan: plan["screens"][0]["assets"][0].pop("storage"),
+            lambda plan: plan["screens"][0]["assets"][0].update(storage={"final_path": "../escape.png"}),
+            lambda plan: plan["screens"][0]["assets"][0].update(history=[{"round": True, "action": "confirmed", "note": "review"}]),
+            lambda plan: plan["screens"][0]["assets"][0].update(directive=3),
+            lambda plan: plan["screens"][0].update(candidate_decisions=[{"id": "x", "decision": "excluded", "directive": "ai_candidate", "history": []}, {"id": "x", "decision": "excluded", "directive": "ai_candidate", "history": []}]),
+            lambda plan: plan["screens"][0]["assets"][0].update(source_bbox={"x": 0, "y": 0, "width": 10, "height": 10}),
+        ]
+        for mutate in mutations:
+            with self.subTest(mutate=mutate), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                plan_path, manifest_path = self.write_workspace(root)
+                plan = json.loads(plan_path.read_text())
+                mutate(plan)
+                plan_path.write_text(json.dumps(plan) + "\n")
+                before_manifest = manifest_path.read_bytes()
+
+                self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 1)
+
+                self.assertFalse((root / ".pixsembly/assets/prompts").exists())
+                self.assertEqual(manifest_path.read_bytes(), before_manifest)
+
+    def test_later_prompt_promotion_failure_rolls_back_batch_and_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, manifest_path = self.write_workspace(root)
+            before_manifest = manifest_path.read_bytes()
+            original = self.prompts.promote_prompt
+            calls = 0
+
+            def fail_second(staged, destination):
+                nonlocal calls
+                calls += 1
+                result = original(staged, destination)
+                if calls == 2:
+                    raise OSError("injected later promotion failure")
+                return result
+
+            with mock.patch.object(self.prompts, "promote_prompt", side_effect=fail_second):
+                self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 1)
+
+            self.assertFalse((root / ".pixsembly/assets/prompts").exists())
+            self.assertEqual(manifest_path.read_bytes(), before_manifest)
+            self.assertEqual(list((root / ".pixsembly/assets").glob(".asset-prompts-txn-*")), [])
+
+    def test_manifest_atomic_write_failure_rolls_back_new_prompts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, manifest_path = self.write_workspace(root)
+            before_manifest = manifest_path.read_bytes()
+            original = self.prompts.atomic_write
+
+            def fail_manifest(path, content):
+                if path.resolve() == manifest_path.resolve():
+                    original(path, content)
+                    raise OSError("injected manifest failure")
+                return original(path, content)
+
+            with mock.patch.object(self.prompts, "atomic_write", side_effect=fail_manifest):
+                self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 1)
+
+            self.assertFalse((root / ".pixsembly/assets/prompts").exists())
+            self.assertEqual(manifest_path.read_bytes(), before_manifest)
+            self.assertEqual(list((root / ".pixsembly/assets").glob(".asset-prompts-txn-*")), [])
+
+    def test_manifest_output_entries_require_safe_typed_records(self):
+        invalid_outputs = [None, "record", {}, {"kind": "design", "status": "completed", "path": "../escape", "checksum": "sha256:" + "a" * 64}]
+        for output in invalid_outputs:
+            with self.subTest(output=output), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _, manifest_path = self.write_workspace(root)
+                manifest = json.loads(manifest_path.read_text())
+                manifest["outputs"] = [output]
+                manifest_path.write_text(json.dumps(manifest) + "\n")
+                before = manifest_path.read_bytes()
+
+                self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 1)
+
+                self.assertFalse((root / ".pixsembly/assets/prompts").exists())
+                self.assertEqual(manifest_path.read_bytes(), before)
 
 
 if __name__ == "__main__":

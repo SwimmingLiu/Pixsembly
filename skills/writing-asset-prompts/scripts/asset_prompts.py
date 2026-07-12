@@ -6,7 +6,9 @@ import argparse
 import hashlib
 import json
 import re
+import shutil
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +19,11 @@ SCREEN_KEYS = {"id", "source_image", "width", "height", "checksum", "assets", "c
 ASSET_KEYS = {"id", "label", "category", "status", "directive", "rationale", "storage", "reference_crop", "history", "source_bbox"}
 MANIFEST_KEYS = {"schema_version", "stage", "status", "mode", "revision", "inputs", "outputs", "approval", "errors", "created_by"}
 OPAQUE_CATEGORIES = {"full_bleed", "full-bleed", "background_image", "full_bleed_background"}
+CHECKSUM = re.compile(r"^sha256:[0-9a-f]{64}$")
+HISTORY_KEYS = {"round", "action", "note"}
+DECISION_KEYS = {"id", "decision", "directive", "history"}
+BBOX_KEYS = {"x", "y", "width", "height", "purpose"}
+DIRECTIVES = {"ai_candidate", "user_required", "user_forbidden"}
 
 
 class AssetPromptError(RuntimeError):
@@ -37,6 +44,17 @@ def atomic_write(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.tmp")
     temporary.write_text(content, encoding="utf-8")
+    temporary.replace(path)
+
+
+def promote_prompt(staged: Path, destination: Path) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    staged.replace(destination)
+
+
+def restore_bytes(path: Path, content: bytes) -> None:
+    temporary = path.with_name(f".{path.name}.rollback")
+    temporary.write_bytes(content)
     temporary.replace(path)
 
 
@@ -65,6 +83,47 @@ def validate_relative_path(value: Any, *, prefix: tuple[str, ...], field: str) -
     return value
 
 
+def validate_history(value: Any, field: str) -> None:
+    if not isinstance(value, list) or not value:
+        raise AssetPromptError(f"{field} must be a non-empty list")
+    for event in value:
+        if not isinstance(event, dict) or set(event) != HISTORY_KEYS:
+            raise AssetPromptError(f"{field} event has unsupported fields")
+        round_number = event["round"]
+        if not isinstance(round_number, int) or isinstance(round_number, bool) or round_number < 1:
+            raise AssetPromptError(f"{field}.round must be positive integer")
+        require_text(event["action"], f"{field}.action")
+        require_text(event["note"], f"{field}.note")
+
+
+def validate_bbox(value: Any, *, width: int, height: int) -> None:
+    if not isinstance(value, dict) or set(value) != BBOX_KEYS:
+        raise AssetPromptError("asset.source_bbox has unsupported fields")
+    for field in ("x", "y", "width", "height"):
+        number = value[field]
+        if not isinstance(number, int) or isinstance(number, bool):
+            raise AssetPromptError(f"asset.source_bbox.{field} must be integer")
+    if value["x"] < 0 or value["y"] < 0 or value["width"] < 2 or value["height"] < 2:
+        raise AssetPromptError("asset.source_bbox has invalid bounds")
+    if value["x"] + value["width"] > width or value["y"] + value["height"] > height:
+        raise AssetPromptError("asset.source_bbox exceeds screen")
+    require_text(value["purpose"], "asset.source_bbox.purpose")
+
+
+def validate_output_record(item: Any) -> dict[str, Any]:
+    if not isinstance(item, dict):
+        raise AssetPromptError("assets manifest output must be an object")
+    require_text(item.get("kind"), "manifest.outputs.kind")
+    require_text(item.get("status"), "manifest.outputs.status")
+    if "path" in item:
+        path = item["path"]
+        if not isinstance(path, str) or not path or Path(path).is_absolute() or ".." in Path(path).parts:
+            raise AssetPromptError("manifest.outputs.path must be a safe relative path")
+    if "checksum" in item and (not isinstance(item["checksum"], str) or not CHECKSUM.fullmatch(item["checksum"])):
+        raise AssetPromptError("manifest.outputs.checksum must be sha256")
+    return item
+
+
 def validate_plan(plan: dict[str, Any], project_root: Path) -> list[tuple[str, dict[str, Any]]]:
     if set(plan) != PLAN_KEYS or plan.get("schema_version") != "1.0" or plan.get("stage") != "assets":
         raise AssetPromptError("assets-plan has an unsupported top-level schema")
@@ -76,24 +135,61 @@ def validate_plan(plan: dict[str, Any], project_root: Path) -> list[tuple[str, d
     if not isinstance(screens, list) or not screens:
         raise AssetPromptError("assets-plan screens must be non-empty")
     confirmed: list[tuple[str, dict[str, Any]]] = []
-    seen: set[tuple[str, str]] = set()
+    seen_screens: set[str] = set()
+    seen_assets: set[str] = set()
     for screen in screens:
         if not isinstance(screen, dict) or set(screen) != SCREEN_KEYS:
             raise AssetPromptError("screen has unsupported fields")
         screen_id = require_slug(screen.get("id"), "screen.id")
+        if screen_id in seen_screens:
+            raise AssetPromptError("duplicate screen id")
+        seen_screens.add(screen_id)
+        require_text(screen.get("source_image"), "screen.source_image")
+        for dimension in ("width", "height"):
+            number = screen.get(dimension)
+            if not isinstance(number, int) or isinstance(number, bool) or number < 1:
+                raise AssetPromptError(f"screen.{dimension} must be positive integer")
+        if not isinstance(screen.get("checksum"), str) or not CHECKSUM.fullmatch(screen["checksum"]):
+            raise AssetPromptError("screen.checksum must be sha256")
         if not isinstance(screen.get("assets"), list):
             raise AssetPromptError("screen.assets must be a list")
+        decisions = screen.get("candidate_decisions")
+        if not isinstance(decisions, list):
+            raise AssetPromptError("screen.candidate_decisions must be a list")
+        decision_ids: set[str] = set()
+        for decision in decisions:
+            if not isinstance(decision, dict) or set(decision) != DECISION_KEYS:
+                raise AssetPromptError("candidate decision has unsupported fields")
+            decision_id = require_slug(decision["id"], "candidate_decision.id")
+            if decision_id in decision_ids:
+                raise AssetPromptError("duplicate candidate decision id")
+            decision_ids.add(decision_id)
+            require_text(decision["decision"], "candidate_decision.decision")
+            if decision["directive"] not in DIRECTIVES:
+                raise AssetPromptError("candidate_decision.directive is unsupported")
+            validate_history(decision["history"], "candidate_decision.history")
         for asset in screen["assets"]:
-            if not isinstance(asset, dict) or not set(asset).issubset(ASSET_KEYS):
+            required_asset = ASSET_KEYS - {"source_bbox"}
+            if not isinstance(asset, dict) or not required_asset.issubset(asset) or not set(asset).issubset(ASSET_KEYS):
                 raise AssetPromptError("asset has unsupported fields")
             asset_id = require_slug(asset.get("id"), "asset.id")
-            if (screen_id, asset_id) in seen:
+            if asset_id in seen_assets:
                 raise AssetPromptError("duplicate asset id")
-            seen.add((screen_id, asset_id))
+            seen_assets.add(asset_id)
             if asset.get("status") not in {"proposed", "confirmed", "rejected"}:
                 raise AssetPromptError("asset has unsupported review status")
             require_text(asset.get("label"), "asset.label")
             require_text(asset.get("category"), "asset.category")
+            require_text(asset.get("rationale"), "asset.rationale")
+            if asset.get("directive") not in DIRECTIVES:
+                raise AssetPromptError("asset.directive is unsupported")
+            storage = asset.get("storage")
+            if not isinstance(storage, dict) or set(storage) != {"final_path"}:
+                raise AssetPromptError("asset.storage must contain only final_path")
+            validate_relative_path(storage["final_path"], prefix=("assets", "generated", screen_id), field="asset.storage.final_path")
+            validate_history(asset.get("history"), "asset.history")
+            if "source_bbox" in asset:
+                validate_bbox(asset["source_bbox"], width=screen["width"], height=screen["height"])
             reference = validate_relative_path(asset.get("reference_crop"), prefix=("assets", "refs", screen_id), field="asset.reference_crop")
             if asset["status"] == "confirmed":
                 crop_path = (project_root / ".pixsembly" / reference).resolve()
@@ -109,9 +205,16 @@ def validate_manifest(manifest: dict[str, Any]) -> None:
         raise AssetPromptError("assets manifest has an unsupported schema")
     if manifest.get("mode") not in {"interactive", "automatic"}:
         raise AssetPromptError("assets manifest has an unsupported mode")
+    if manifest.get("status") not in {"not_started", "running", "awaiting_approval", "completed", "failed", "stale"}:
+        raise AssetPromptError("assets manifest has an unsupported status")
+    if not isinstance(manifest.get("revision"), int) or isinstance(manifest["revision"], bool) or manifest["revision"] < 0:
+        raise AssetPromptError("assets manifest revision must be non-negative integer")
+    require_text(manifest.get("created_by"), "manifest.created_by")
     for field in ("inputs", "outputs", "errors"):
         if not isinstance(manifest.get(field), list):
             raise AssetPromptError(f"assets manifest {field} must be a list")
+    for item in manifest["outputs"]:
+        validate_output_record(item)
     approval = manifest.get("approval")
     expected = "automation" if manifest["mode"] == "automatic" else "user"
     if not isinstance(approval, dict) or set(approval) != {"required", "status", "approved_by"}:
@@ -158,13 +261,38 @@ def write_prompts(project_root: Path) -> list[dict[str, Any]]:
         if destination.exists() and destination.read_text(encoding="utf-8") != content:
             raise AssetPromptError(f"refusing to overwrite immutable prompt: {destination}")
     records = [record for _, _, record in rendered]
-    retained = [item for item in manifest["outputs"] if item.get("kind") != "asset_prompt"]
+    retained = [item for item in manifest["outputs"] if item["kind"] != "asset_prompt"]
     updated = dict(manifest)
     updated["outputs"] = retained + records
-    for destination, content, _ in rendered:
-        if not destination.exists():
-            atomic_write(destination, content)
-    atomic_write(manifest_path, json.dumps(updated, ensure_ascii=False, indent=2) + "\n")
+    manifest_before = manifest_path.read_bytes()
+    transaction = Path(tempfile.mkdtemp(prefix=".asset-prompts-txn-", dir=assets_dir))
+    staged: list[tuple[Path, Path]] = []
+    promoted: list[Path] = []
+    try:
+        for index, (destination, content, _) in enumerate(rendered):
+            if destination.exists():
+                continue
+            staged_path = transaction / f"{index}.md"
+            staged_path.write_text(content, encoding="utf-8")
+            staged.append((staged_path, destination))
+        for staged_path, destination in staged:
+            promoted.append(destination)
+            promote_prompt(staged_path, destination)
+        atomic_write(manifest_path, json.dumps(updated, ensure_ascii=False, indent=2) + "\n")
+    except Exception:
+        for destination in reversed(promoted):
+            destination.unlink(missing_ok=True)
+        restore_bytes(manifest_path, manifest_before)
+        raise
+    finally:
+        shutil.rmtree(transaction, ignore_errors=True)
+        prompts_root = assets_dir / "prompts"
+        if prompts_root.exists():
+            for directory in sorted((path for path in prompts_root.rglob("*") if path.is_dir()), key=lambda path: len(path.parts), reverse=True):
+                if not any(directory.iterdir()):
+                    directory.rmdir()
+            if not any(prompts_root.iterdir()):
+                prompts_root.rmdir()
     return records
 
 
@@ -182,7 +310,7 @@ def cli_main(argv: list[str] | None = None) -> int:
         records = write_prompts(args.project_root)
         print(json.dumps({"written": len(records)}, sort_keys=True))
         return 0
-    except (AssetPromptError, OSError, KeyError, ValueError) as exc:
+    except (AssetPromptError, OSError, KeyError, ValueError, TypeError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

@@ -42,3 +42,21 @@ The fresh skill-loaded response is preserved in `tests/skill_behavior/writing-as
 ## Concern
 
 The current planning contract communicates opaque full-bleed intent through the asset category (`full_bleed` and supported aliases); it has no dedicated transparency field. The renderer intentionally does not infer opacity from provider settings or import planning internals. If the public asset-plan schema later adds an explicit render-mode field, that field should replace category-based routing in a separately tested contract change.
+
+## Review-fix cycle
+
+Addressed all Task 6 review findings with fresh RED/GREEN tests:
+
+- Local plan validation now enforces the full Task 5/public contract without sibling imports: exact top-level, screen, asset, storage, history, candidate-decision, and bbox keys; required fields; safe slugs/paths; SHA-256 checksums; integer dimensions/rounds/bounds; supported directives/statuses; and duplicate screen/asset/decision rejection. Eight malformed nested cases prove that neither prompt files nor the manifest change.
+- Prompt publication is now transactional. The renderer preflights immutable destinations, stages every new prompt under an assets-local transaction directory, promotes atomically, then atomically replaces the manifest. Rollback tracks destinations before promotion, removes all newly promoted files even when failure is reported after the later promotion succeeded, restores the exact prior manifest bytes even when failure occurs after manifest replacement, and removes transaction/empty prompt directories.
+- Every existing manifest output is validated as an object with required typed `kind`/`status` and safe optional relative path/SHA-256 checksum before any dictionary access or write.
+
+Review-fix RED evidence showed all eight malformed plans were accepted, non-object outputs either crashed or passed, the promotion helper did not exist, and manifest failure left prompts behind. A strengthened second RED reproduced a failure reported after the second prompt had already been promoted.
+
+Review-fix verification:
+
+- `rtk python3 -m unittest tests.test_asset_pipeline.AssetPromptTests -v` — 10 tests PASS.
+- `rtk python3 -m unittest tests.test_asset_pipeline tests.test_skill_layout -q` — 27 tests PASS.
+- `rtk python3 -m unittest discover -s tests -q` — 148 tests PASS.
+- `rtk python3 -m py_compile skills/writing-asset-prompts/scripts/asset_prompts.py` — PASS.
+- `rtk git diff --check` — PASS.
