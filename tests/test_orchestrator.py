@@ -100,8 +100,13 @@ def add_transparent_contract(root, *, asset_id="orb", validation="passed", mode=
     if validation:
         raw_path = f"assets/raw/dashboard/{asset_id}.png"
         raw_checksum = write_artifact(root, raw_path, f"raw {asset_id}".encode())
+        complete_measurements = {"border_coverage": 1.0, "minimum_border_delta_e": 0.0,
+            "maximum_border_delta_e": 0.0, "connected_background_ratio": 0.75,
+            "disconnected_key_pixels": 0, "foreground_pixels": 25, "largest_foreground_component": 25}
+        failure_measurements = {key: complete_measurements[key] for key in
+                                ("border_coverage", "minimum_border_delta_e", "maximum_border_delta_e")}
         validation_value = {"status": validation, "failure_code": None if validation == "passed" else "background_not_uniform",
-                            "measurements": {"border_coverage": 1.0}, "raw_checksum": raw_checksum,
+                            "measurements": complete_measurements if validation == "passed" else failure_measurements, "raw_checksum": raw_checksum,
                             "prompt_checksum": prompt_checksum, "contract_checksum": contract_checksum}
         metadata = {"schema_version": "1.0", "state": "generated_raw", "attempts": 1,
                     "screen_id": "dashboard", "asset_id": asset_id, "prompt_path": prompt_path,
@@ -553,6 +558,65 @@ class OrchestratorTests(unittest.TestCase):
                     else: metadata["output_path"]="assets/raw/dashboard/../escape.png"
                     path.write_text(json.dumps(metadata)); raw["metadata_checksum"]="sha256:"+hashlib.sha256(path.read_bytes()).hexdigest(); write_manifest(root,assets)
                 action=self.state.next_action(root); self.assertEqual(action["action"],"invalid_state"); self.assertEqual(action["stage"],"assets")
+
+    def test_raw_validation_requires_status_specific_complete_typed_measurements(self):
+        mutations = {
+            "empty": lambda m: m.clear(),
+            "subset": lambda m: m.pop("foreground_pixels"),
+            "extra": lambda m: m.update(extra=1),
+            "ratio_high": lambda m: m.update(border_coverage=1.01),
+            "delta_high": lambda m: m.update(maximum_border_delta_e=201.0),
+            "count_bool": lambda m: m.update(disconnected_key_pixels=True),
+            "count_negative": lambda m: m.update(foreground_pixels=-1),
+        }
+        for name, mutate in mutations.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                root=Path(directory); completed_pipeline(root,through="asset_prompt")
+                assets=json.loads(_manifest_path(root,"assets").read_text()); next(x for x in assets["outputs"] if x["kind"]=="asset_prompt")["transparency_required"]=True; write_manifest(root,assets)
+                add_transparent_contract(root); assets=json.loads(_manifest_path(root,"assets").read_text()); raw=next(x for x in assets["outputs"] if x.get("asset_id")=="orb" and x["kind"]=="asset_raw")
+                path=root/".pixsembly"/raw["metadata_path"]; metadata=json.loads(path.read_text()); mutate(metadata["background_validation"]["measurements"])
+                path.write_text(json.dumps(metadata)); raw["metadata_checksum"]="sha256:"+hashlib.sha256(path.read_bytes()).hexdigest(); write_manifest(root,assets)
+                action=self.state.next_action(root); self.assertEqual(action["action"],"invalid_state")
+
+    def test_orchestrator_contract_candidate_metrics_match_public_bounds(self):
+        for field, value in (("minimum_delta_e", -1), ("edge_minimum_delta_e", 201),
+                             ("minimum_required_delta_e", 201), ("dominant_minimum_delta_e", -0.1),
+                             ("protected_minimum_delta_e", 200.1)):
+            with self.subTest(field=field,value=value), tempfile.TemporaryDirectory() as directory:
+                root=Path(directory); completed_pipeline(root,through="asset_prompt")
+                assets=json.loads(_manifest_path(root,"assets").read_text()); next(x for x in assets["outputs"] if x["kind"]=="asset_prompt")["transparency_required"]=True; write_manifest(root,assets)
+                add_transparent_contract(root,validation=None); assets=json.loads(_manifest_path(root,"assets").read_text()); record=next(x for x in assets["outputs"] if x["kind"]=="background_contract")
+                path=root/".pixsembly"/record["path"]; contract=json.loads(path.read_text()); contract["candidates"][0][field]=value
+                path.write_text(json.dumps(contract)); record["checksum"]="sha256:"+hashlib.sha256(path.read_bytes()).hexdigest(); write_manifest(root,assets)
+                self.assertEqual(self.state.next_action(root),{"action":"run_specialist","skill":"writing-asset-prompts"})
+
+    def test_candidate_bound_mutation_corpus_has_four_consumer_parity(self):
+        paths = [ROOT / "skills/writing-asset-prompts/scripts/asset_prompts.py",
+                 ROOT / "skills/generating-image-assets/scripts/plan_contract.py",
+                 ROOT / "skills/preparing-transparent-assets/scripts/prepare_image_asset.py"]
+        modules=[]
+        for index,path in enumerate(paths):
+            sys.path.insert(0,str(path.parent))
+            try:
+                spec=importlib.util.spec_from_file_location(f"contract_parity_{index}",path); module=importlib.util.module_from_spec(spec)
+                assert spec.loader is not None; spec.loader.exec_module(module); modules.append(module)
+            finally: sys.path.pop(0)
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory); completed_pipeline(root,through="asset_prompt"); assets=json.loads(_manifest_path(root,"assets").read_text()); next(x for x in assets["outputs"] if x["kind"]=="asset_prompt")["transparency_required"]=True; write_manifest(root,assets)
+            add_transparent_contract(root,validation=None); assets=json.loads(_manifest_path(root,"assets").read_text()); record=next(x for x in assets["outputs"] if x["kind"]=="background_contract"); baseline=json.loads((root/".pixsembly"/record["path"]).read_text())
+        corpus=[("minimum_delta_e",-1),("minimum_delta_e",201),("edge_minimum_delta_e",-0.1),
+                ("minimum_required_delta_e",200.1),("dominant_minimum_delta_e",-1),
+                ("protected_minimum_delta_e",201)]
+        for field,value in corpus:
+            candidate=json.loads(json.dumps(baseline)); candidate["candidates"][0][field]=value
+            outcomes=[self.state._strict_contract(candidate,"dashboard","orb")]
+            for module in modules:
+                try:
+                    if module is modules[0]: module.validate_background_contract(candidate)
+                    else: module.validate_background_contract(candidate,screen_id="dashboard",asset_id="orb")
+                    outcomes.append(True)
+                except (ValueError,RuntimeError): outcomes.append(False)
+            with self.subTest(field=field,value=value): self.assertEqual(outcomes,[False,False,False,False])
 
 
 if __name__ == "__main__":

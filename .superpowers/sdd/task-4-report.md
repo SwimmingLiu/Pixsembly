@@ -65,3 +65,11 @@ Fresh evidence after remediation:
 - plugin verifier: `Pixsembly plugin verified: 11 skills`;
 - full discovered suite: 328 tests passed;
 - `git diff --check`: clean.
+
+## Final validator parity follow-up
+
+Raw validation evidence is now status-specific instead of accepting arbitrary measurement subsets. Passed records require the producer's complete seven-field measurement set. `key_color_absent` and `background_not_uniform` require exactly the three border measurements; `subject_color_conflict` requires the complete set; `ambiguous_boundary` accepts only the producer's two reachable shapes (empty for undersized images or complete after foreground analysis). Ratios are finite `0..1`, border Delta E values are finite `0..200`, and pixel/component counts are non-boolean nonnegative integers.
+
+All five bounded candidate distance metrics now enforce the producer/generator/preparer `0..200` range locally. A shared mutation corpus proves orchestrator, prompt producer, generator consumer, and preparation consumer all reject negative and out-of-range values.
+
+Final fresh evidence: 27 orchestrator tests passed, 22 contract/layout tests passed, plugin verifier still reports exactly 11 skills, and the complete 328-test suite passed.

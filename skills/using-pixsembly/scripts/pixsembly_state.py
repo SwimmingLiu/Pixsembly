@@ -41,6 +41,8 @@ METADATA_KEYS = {"schema_version", "state", "attempts", "screen_id", "asset_id",
 VALIDATION_KEYS = {"status", "failure_code", "measurements", "raw_checksum", "prompt_checksum", "contract_checksum"}
 MEASUREMENT_KEYS = {"border_coverage", "minimum_border_delta_e", "maximum_border_delta_e",
     "connected_background_ratio", "disconnected_key_pixels", "foreground_pixels", "largest_foreground_component"}
+BASE_MEASUREMENTS = {"border_coverage", "minimum_border_delta_e", "maximum_border_delta_e"}
+FULL_MEASUREMENTS = MEASUREMENT_KEYS
 FAILURE_KEYS = {"schema_version", "screen_id", "asset_id", "contract_path", "contract_checksum",
     "contract_revision", "candidate", "raw_attempt_count", "failure_code", "raw_checksum", "details"}
 FAILURE_CODES = {"provider_exhausted", "background_not_uniform", "key_color_absent", "subject_color_conflict", "ambiguous_boundary"}
@@ -157,9 +159,11 @@ def _strict_contract(value: object, screen_id: str, asset_id: str) -> bool:
     if {x.get("color") for x in candidates} != PALETTE: return False
     selected=[]
     for item in candidates:
-        for field in ("minimum_delta_e","edge_minimum_delta_e","minimum_required_delta_e","dominant_minimum_delta_e","protected_minimum_delta_e","score"):
+        for field in ("minimum_delta_e","edge_minimum_delta_e","minimum_required_delta_e","dominant_minimum_delta_e","protected_minimum_delta_e"):
             number=item.get(field)
-            if not isinstance(number,(int,float)) or isinstance(number,bool) or not math.isfinite(number): return False
+            if not isinstance(number,(int,float)) or isinstance(number,bool) or not math.isfinite(number) or not 0 <= number <= 200: return False
+        score=item.get("score")
+        if not isinstance(score,(int,float)) or isinstance(score,bool) or not math.isfinite(score): return False
         ratio=item.get("conflict_ratio")
         if not isinstance(ratio,(int,float)) or isinstance(ratio,bool) or not math.isfinite(ratio) or not 0 <= ratio <= 1: return False
         if item.get("decision") not in {"selected","rejected"} or not isinstance(item.get("reason"),str) or not item["reason"].strip(): return False
@@ -208,8 +212,22 @@ def _strict_validation(value: object, contract: dict, raw_checksum: str) -> str 
     if not isinstance(value,dict) or set(value)!=VALIDATION_KEYS or value.get("status") not in {"passed","failed"}: return None
     if value.get("failure_code") not in ({None} if value["status"]=="passed" else FAILURE_CODES-{"provider_exhausted"}): return None
     measurements=value.get("measurements")
-    if not isinstance(measurements,dict) or not set(measurements).issubset(MEASUREMENT_KEYS): return None
-    if any(not isinstance(n,(int,float)) or isinstance(n,bool) or not math.isfinite(n) or n < 0 for n in measurements.values()): return None
+    if not isinstance(measurements,dict): return None
+    keys=set(measurements)
+    if value["status"]=="passed": allowed_shapes={frozenset(FULL_MEASUREMENTS)}
+    elif value["failure_code"] in {"key_color_absent","background_not_uniform"}: allowed_shapes={frozenset(BASE_MEASUREMENTS)}
+    elif value["failure_code"]=="subject_color_conflict": allowed_shapes={frozenset(FULL_MEASUREMENTS)}
+    else: allowed_shapes={frozenset(),frozenset(FULL_MEASUREMENTS)}
+    if frozenset(keys) not in allowed_shapes: return None
+    for field in keys & {"border_coverage","connected_background_ratio"}:
+        number=measurements[field]
+        if not isinstance(number,(int,float)) or isinstance(number,bool) or not math.isfinite(number) or not 0 <= number <= 1: return None
+    for field in keys & {"minimum_border_delta_e","maximum_border_delta_e"}:
+        number=measurements[field]
+        if not isinstance(number,(int,float)) or isinstance(number,bool) or not math.isfinite(number) or not 0 <= number <= 200: return None
+    for field in keys & {"disconnected_key_pixels","foreground_pixels","largest_foreground_component"}:
+        number=measurements[field]
+        if not isinstance(number,int) or isinstance(number,bool) or number < 0: return None
     if value.get("raw_checksum")!=raw_checksum or value.get("prompt_checksum")!=contract["value"]["prompt_checksum"] or value.get("contract_checksum")!=contract["record"]["checksum"]: return None
     return value["status"]
 
