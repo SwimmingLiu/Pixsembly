@@ -1458,6 +1458,11 @@ class TransparentPreparationTests(unittest.TestCase):
         spec.loader.exec_module(module)
         cls.preparer = module
         cls.asset_plan = load_module()
+        background_spec = importlib.util.spec_from_file_location("background_contract", BACKGROUND_MODULE_PATH)
+        background_module = importlib.util.module_from_spec(background_spec)
+        assert background_spec.loader is not None
+        sys.modules[background_spec.name] = background_module
+        background_spec.loader.exec_module(background_module)
         prompt_spec = importlib.util.spec_from_file_location("task8_prompt_contract", PROMPT_MODULE_PATH)
         prompt_module = importlib.util.module_from_spec(prompt_spec)
         assert prompt_spec.loader is not None

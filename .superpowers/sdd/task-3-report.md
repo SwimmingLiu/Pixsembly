@@ -137,3 +137,33 @@ OK
 
 - Pillow still parses enough container metadata to expose decoded dimensions before the explicit project ceiling is checked; decompression-bomb warnings/errors are converted into `PreparationError` and no pixel decode occurs.
 - The local producer/generator/preparer validators intentionally duplicate a public contract for skill isolation. The parity corpus must be extended whenever that public contract evolves.
+
+## Test-harness review fix
+
+The isolated class command exposed a remaining order dependency:
+
+```text
+rtk python3 -m unittest tests.test_asset_pipeline.TransparentPreparationTests -v
+setUpClass ... ERROR
+ModuleNotFoundError: No module named 'background_contract'
+Ran 0 tests in 0.005s
+FAILED (errors=1)
+```
+
+`TransparentPreparationTests.setUpClass` now loads and registers the exact local `background_contract.py` dependency before loading `asset_prompts.py`, rather than relying on an earlier test class to populate `sys.modules`. No production file changed.
+
+Focused GREEN:
+
+```text
+rtk python3 -m unittest tests.test_asset_pipeline.TransparentPreparationTests -v
+Ran 29 tests in 0.141s
+OK
+```
+
+Full affected GREEN:
+
+```text
+rtk python3 -m unittest tests.test_asset_pipeline tests.test_contracts tests.test_end_to_end tests.test_skill_layout -v
+Ran 148 tests in 5.149s
+OK
+```
