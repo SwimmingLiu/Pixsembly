@@ -20,12 +20,15 @@
       "type": "array", "minItems": 6, "maxItems": 6,
       "items": {
         "type": "object",
-        "required": ["color", "minimum_delta_e", "edge_minimum_delta_e", "conflict_ratio", "score", "decision", "reason"],
+        "required": ["color", "minimum_delta_e", "edge_minimum_delta_e", "conflict_ratio", "minimum_required_delta_e", "dominant_minimum_delta_e", "protected_minimum_delta_e", "score", "decision", "reason"],
         "properties": {
           "color": {"type": "string", "pattern": "^#[0-9a-f]{6}$"},
           "minimum_delta_e": {"type": "number", "minimum": 0},
           "edge_minimum_delta_e": {"type": "number", "minimum": 0},
           "conflict_ratio": {"type": "number", "minimum": 0, "maximum": 1},
+          "minimum_required_delta_e": {"type": "number", "minimum": 0},
+          "dominant_minimum_delta_e": {"type": "number", "minimum": 0},
+          "protected_minimum_delta_e": {"type": "number", "minimum": 0},
           "score": {"type": "number"},
           "decision": {"enum": ["selected", "rejected"]},
           "reason": {"type": "string", "minLength": 1}
@@ -38,5 +41,20 @@
     "prompt_path": {"type": "string", "pattern": "^assets/prompts/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+\\.md$"},
     "prompt_checksum": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
   },
-  "additionalProperties": false
+  "additionalProperties": false,
+  "allOf": [
+    {"properties": {"candidates": {"contains": {"properties": {"color": {"const": "#00ff00"}}, "required": ["color"]}, "minContains": 1, "maxContains": 1}}},
+    {"properties": {"candidates": {"contains": {"properties": {"color": {"const": "#ff00ff"}}, "required": ["color"]}, "minContains": 1, "maxContains": 1}}},
+    {"properties": {"candidates": {"contains": {"properties": {"color": {"const": "#00ffff"}}, "required": ["color"]}, "minContains": 1, "maxContains": 1}}},
+    {"properties": {"candidates": {"contains": {"properties": {"color": {"const": "#0000ff"}}, "required": ["color"]}, "minContains": 1, "maxContains": 1}}},
+    {"properties": {"candidates": {"contains": {"properties": {"color": {"const": "#ff0000"}}, "required": ["color"]}, "minContains": 1, "maxContains": 1}}},
+    {"properties": {"candidates": {"contains": {"properties": {"color": {"const": "#ffff00"}}, "required": ["color"]}, "minContains": 1, "maxContains": 1}}},
+    {"properties": {"candidates": {"contains": {"properties": {"decision": {"const": "selected"}}, "required": ["decision"]}, "minContains": 1, "maxContains": 1}}},
+    {"if": {"required": ["selected_color"], "properties": {"selected_color": {"const": "#00ff00"}}}, "then": {"properties": {"candidates": {"contains": {"required": ["color", "decision"], "properties": {"color": {"const": "#00ff00"}, "decision": {"const": "selected"}}}}}}},
+    {"if": {"required": ["selected_color"], "properties": {"selected_color": {"const": "#ff00ff"}}}, "then": {"properties": {"candidates": {"contains": {"required": ["color", "decision"], "properties": {"color": {"const": "#ff00ff"}, "decision": {"const": "selected"}}}}}}},
+    {"if": {"required": ["selected_color"], "properties": {"selected_color": {"const": "#00ffff"}}}, "then": {"properties": {"candidates": {"contains": {"required": ["color", "decision"], "properties": {"color": {"const": "#00ffff"}, "decision": {"const": "selected"}}}}}}},
+    {"if": {"required": ["selected_color"], "properties": {"selected_color": {"const": "#0000ff"}}}, "then": {"properties": {"candidates": {"contains": {"required": ["color", "decision"], "properties": {"color": {"const": "#0000ff"}, "decision": {"const": "selected"}}}}}}},
+    {"if": {"required": ["selected_color"], "properties": {"selected_color": {"const": "#ff0000"}}}, "then": {"properties": {"candidates": {"contains": {"required": ["color", "decision"], "properties": {"color": {"const": "#ff0000"}, "decision": {"const": "selected"}}}}}}},
+    {"if": {"required": ["selected_color"], "properties": {"selected_color": {"const": "#ffff00"}}}, "then": {"properties": {"candidates": {"contains": {"required": ["color", "decision"], "properties": {"color": {"const": "#ffff00"}, "decision": {"const": "selected"}}}}}}}
+  ]
 }

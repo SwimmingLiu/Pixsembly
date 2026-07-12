@@ -18,6 +18,10 @@ RISK_PENALTY = {
     "glow": 5.0, "fine_hair": 5.0, "fine_edges": 5.0,
     "uncertain_segmentation": 10.0,
 }
+RISK_MINIMUM_INCREASE = {
+    "translucent": 12.0, "glass": 12.0, "reflection": 8.0, "glow": 8.0,
+    "fine_hair": 8.0, "fine_edges": 8.0, "uncertain_segmentation": 300.0,
+}
 
 
 def _srgb_channel(value: int) -> float:
@@ -69,6 +73,11 @@ def select_key_color(image: Image.Image, risks: list[str]) -> dict[str, Any]:
     pixel_labs = [_lab(pixel) for pixel in pixels]
     edge = _edge_indices(rgb_image, pixels)
     penalty = sum(RISK_PENALTY.get(risk, 0.0) for risk in set(risks))
+    minimum_required = MINIMUM_DELTA_E + sum(RISK_MINIMUM_INCREASE.get(risk, 0.0) for risk in set(risks))
+    counts: dict[tuple[int, int, int], int] = {}
+    for pixel in pixels:
+        counts[pixel] = counts.get(pixel, 0) + 1
+    dominant_labs = [_lab(pixel) for pixel, _ in sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:5]]
     candidates: list[dict[str, Any]] = []
     for palette_index, color in enumerate(PALETTE):
         candidate_lab = _lab(_rgb(color))
@@ -76,7 +85,8 @@ def select_key_color(image: Image.Image, risks: list[str]) -> dict[str, Any]:
         minimum = min(distances)
         edge_minimum = min(distances[index] for index in edge)
         conflict_ratio = sum(distance < REMOVAL_DELTA_E for distance in distances) / len(distances)
-        eligible = minimum >= MINIMUM_DELTA_E and edge_minimum >= EDGE_MINIMUM_DELTA_E and conflict_ratio <= MAX_CONFLICT_RATIO
+        dominant_minimum = min(_delta_e(candidate_lab, pixel) for pixel in dominant_labs)
+        eligible = minimum >= minimum_required and edge_minimum >= EDGE_MINIMUM_DELTA_E and conflict_ratio <= MAX_CONFLICT_RATIO
         score = minimum + edge_minimum - conflict_ratio * 100.0 - penalty
         reason = ("measured separation passes every hard safety threshold" if eligible else
                   "reference crop contains pixels too similar to this key color")
@@ -85,6 +95,9 @@ def select_key_color(image: Image.Image, risks: list[str]) -> dict[str, Any]:
             "minimum_delta_e": round(minimum, 4),
             "edge_minimum_delta_e": round(edge_minimum, 4),
             "conflict_ratio": round(conflict_ratio, 6),
+            "minimum_required_delta_e": round(minimum_required, 4),
+            "dominant_minimum_delta_e": round(dominant_minimum, 4),
+            "protected_minimum_delta_e": round(edge_minimum, 4),
             "score": round(score, 4),
             "decision": "eligible" if eligible else "rejected",
             "reason": reason,

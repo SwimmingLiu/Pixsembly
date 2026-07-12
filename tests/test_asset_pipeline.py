@@ -357,6 +357,10 @@ class AssetPromptTests(unittest.TestCase):
             self.assertEqual(contract["reference_checksum"], "sha256:" + __import__("hashlib").sha256(crop.read_bytes()).hexdigest())
             self.assertEqual(contract["prompt_checksum"], "sha256:" + __import__("hashlib").sha256(prompt_path.read_bytes()).hexdigest())
             self.assertIn(contract["selected_color"], prompt_path.read_text())
+            outputs = json.loads(manifest_path.read_text())["outputs"]
+            record = next(item for item in outputs if item["kind"] == "background_contract")
+            self.assertEqual(record["path"], "assets/background-contracts/dashboard/glass-orb.json")
+            self.assertEqual(record["checksum"], "sha256:" + __import__("hashlib").sha256(contract_path.read_bytes()).hexdigest())
             before_contract = contract_path.read_bytes()
             contract_path.write_text("{}\n")
             before_manifest = manifest_path.read_bytes()
@@ -364,6 +368,69 @@ class AssetPromptTests(unittest.TestCase):
             self.assertEqual(contract_path.read_text(), "{}\n")
             self.assertEqual(manifest_path.read_bytes(), before_manifest)
             self.assertNotEqual(before_contract, contract_path.read_bytes())
+
+    def test_risk_changes_hard_eligibility_instead_of_only_candidate_scores(self):
+        image = Image.new("RGB", (8, 8), "#408080")
+        baseline = self.background.select_key_color(image, [])
+        guarded = self.background.select_key_color(image, ["uncertain_segmentation"])
+        self.assertEqual(baseline["status"], "selected")
+        self.assertEqual(guarded["status"], "no_safe_key_color")
+        self.assertNotEqual(
+            [item["minimum_required_delta_e"] for item in baseline["candidates"]],
+            [item["minimum_required_delta_e"] for item in guarded["candidates"]],
+        )
+
+    def test_contract_semantics_reject_duplicate_palette_and_mismatched_selection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self.write_workspace(root)
+            self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 0)
+            contract = json.loads((root / ".pixsembly/assets/background-contracts/dashboard/glass-orb.json").read_text())
+            self.prompts.validate_background_contract(contract)
+            duplicate = json.loads(json.dumps(contract)); duplicate["candidates"][1]["color"] = duplicate["candidates"][0]["color"]
+            mismatch = json.loads(json.dumps(contract)); mismatch["selected_color"] = next(c for c in self.background.PALETTE if c != contract["selected_color"])
+            for invalid in (duplicate, mismatch, {**contract, "unexpected": True}):
+                with self.assertRaises(self.prompts.AssetPromptError):
+                    self.prompts.validate_background_contract(invalid)
+
+    def test_background_contract_manifest_record_replaces_stale_record_on_identical_rerun(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); _, manifest_path = self.write_workspace(root)
+            self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 0)
+            manifest = json.loads(manifest_path.read_text())
+            record = next(item for item in manifest["outputs"] if item["kind"] == "background_contract")
+            record["checksum"] = "sha256:" + "0" * 64
+            manifest_path.write_text(json.dumps(manifest) + "\n")
+            self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 0)
+            outputs = json.loads(manifest_path.read_text())["outputs"]
+            records = [item for item in outputs if item["kind"] == "background_contract"]
+            self.assertEqual(len(records), 1)
+            contract = root / ".pixsembly/assets/background-contracts/dashboard/glass-orb.json"
+            self.assertEqual(records[0]["checksum"], "sha256:" + __import__("hashlib").sha256(contract.read_bytes()).hexdigest())
+
+    def test_destination_race_does_not_clobber_or_rollback_owner_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); _, manifest_path = self.write_workspace(root); before = manifest_path.read_bytes()
+            original = self.prompts.promote_artifact; raced = False
+            def race(staged, destination):
+                nonlocal raced
+                if not raced:
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    destination.write_text("owner\n")
+                    raced = True
+                return original(staged, destination)
+            with mock.patch.object(self.prompts, "promote_artifact", side_effect=race):
+                self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 1)
+            self.assertEqual((root / ".pixsembly/assets/prompts/dashboard/glass-orb.md").read_text(), "owner\n")
+            self.assertEqual(manifest_path.read_bytes(), before)
+
+    def test_symlinked_plan_manifest_and_crop_are_rejected_without_writes(self):
+        for leaf in ("assets-plan.json", "manifest.json", "refs/dashboard/glass-orb-crop.png"):
+            with self.subTest(leaf=leaf), tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+                root = Path(tmp); self.write_workspace(root); target = root / ".pixsembly/assets" / leaf
+                external = Path(outside) / "owned"; external.write_bytes(target.read_bytes())
+                target.unlink(); target.symlink_to(external)
+                self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 1)
+                self.assertFalse((root / ".pixsembly/assets/prompts").exists())
 
     def test_prompt_contract_publication_rolls_back_both_on_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -400,9 +467,10 @@ class AssetPromptTests(unittest.TestCase):
             self.assertEqual({k: v for k, v in updated.items() if k != "outputs"}, {k: v for k, v in original_manifest.items() if k != "outputs"})
             self.assertEqual({item["asset_id"] for item in updated["outputs"]}, {"glass-orb", "hero-backdrop"})
             for item in updated["outputs"]:
-                self.assertEqual(item["kind"], "asset_prompt")
+                self.assertIn(item["kind"], {"asset_prompt", "background_contract"})
                 self.assertEqual(item["status"], "completed")
                 self.assertRegex(item["checksum"], r"^sha256:[0-9a-f]{64}$")
+            self.assertEqual(sum(item["kind"] == "background_contract" for item in updated["outputs"]), 1)
 
     def test_transparent_prompt_preserves_internal_whites_and_has_exact_anti_fringe_constraints(self):
         with tempfile.TemporaryDirectory() as tmp:

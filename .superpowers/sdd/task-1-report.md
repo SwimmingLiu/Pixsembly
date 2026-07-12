@@ -89,3 +89,70 @@ Result: exit status 0, no output.
 ## Commit
 
 Created with the requested message: `feat: add evidence-based background contracts`. The final hash is reported to the parent agent alongside this report (embedding a commit's own final hash in its contents is not possible).
+
+## Review-fix cycle
+
+### RED evidence
+
+Focused command:
+
+```text
+rtk python3 -m unittest tests.test_asset_pipeline.AssetPromptTests.test_write_prompts_publishes_checksum_bound_immutable_contract tests.test_asset_pipeline.AssetPromptTests.test_risk_changes_hard_eligibility_instead_of_only_candidate_scores tests.test_asset_pipeline.AssetPromptTests.test_contract_semantics_reject_duplicate_palette_and_mismatched_selection tests.test_asset_pipeline.AssetPromptTests.test_destination_race_does_not_clobber_or_rollback_owner_file tests.test_asset_pipeline.AssetPromptTests.test_symlinked_plan_manifest_and_crop_are_rejected_without_writes -v
+```
+
+Observed before review fixes:
+
+```text
+Ran 5 tests in 0.059s
+FAILED (failures=4, errors=2)
+```
+
+Failures proved: missing `background_contract` manifest output, no risk-dependent eligibility, missing semantic validator, destination overwrite on a leaf race, and followed plan/manifest symlinks.
+
+### GREEN evidence
+
+Required regression command:
+
+```text
+rtk python3 -m unittest tests.test_asset_pipeline tests.test_contracts tests.test_skill_layout -v
+```
+
+Result:
+
+```text
+Ran 88 tests in 0.525s
+OK
+```
+
+Draft 2020-12 metaschema command:
+
+```text
+rtk uvx check-jsonschema --check-metaschema schemas/background-contract.schema.json
+```
+
+Result:
+
+```text
+ok -- validation done
+```
+
+Produced-artifact Draft 2020-12 validation:
+
+```text
+rtk uvx check-jsonschema --schemafile schemas/background-contract.schema.json /tmp/pixsembly-task1-schema/.pixsembly/assets/background-contracts/dashboard/glass-orb.json
+ok -- validation done
+```
+
+Negative validation duplicated `#00ff00` and removed `#ff00ff` from an otherwise produced artifact. The same validator rejected it with both `Too many items match ... expected at most 1` and a missing required palette-member error.
+
+### Review findings resolved
+
+- Added a durable closed/versioned `background_contract` manifest output with canonical path and checksum; identical reruns replace stale records without duplication.
+- Artifact creation now uses descriptor-relative `link(2)` with no-clobber semantics through preopened no-follow directories. Rollback compares staged and destination device/inode identities before unlinking, preserving race-created owner files.
+- Plan, manifest, crop, and existing artifacts are opened as no-follow regular files; crop analysis and checksums use the same stable bytes. Manifest replacement uses a descriptor-relative temporary file and checks the originally opened manifest identity before replacement; rollback restores only the inode written by this transaction.
+- Material risks now increase hard minimum-separation requirements rather than applying only a uniform score penalty. Candidate evidence stores the applied minimum, dominant-color distance, and protected/edge distance; uncertain segmentation produces a terminal `no_safe_key_color` in the regression fixture.
+- Schema constraints require all six fixed palette colors exactly once, exactly one selected candidate, and selected-color agreement. Producer semantic validation rejects duplicate colors, selection mismatch, and extra top-level fields before publication; produced contracts pass the same validator.
+
+### Remaining risk assessment
+
+No known Task 1 correctness blocker remains. Later pipeline tasks still need to consume the new manifest record and immutable contract without recomputing selection, as already scoped by the approved design.
