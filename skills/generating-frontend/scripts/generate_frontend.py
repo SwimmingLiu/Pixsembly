@@ -10,6 +10,9 @@ import html
 import json
 import re
 import shutil
+import os
+import secrets
+import stat
 from pathlib import Path
 from typing import Any
 
@@ -207,9 +210,53 @@ def _planned_files(ir: dict[str, Any], adapter: str, corrections: dict | None) -
 
 
 def _write_report(target: Path, report: dict[str, Any]) -> None:
-    path = target / ".pixsembly/frontend/generation-report.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    report = {"created_by": "generating-frontend", **report}
+    _atomic_owned_write(target, Path(".pixsembly/frontend/generation-report.json"),
+                        (json.dumps(report, indent=2, sort_keys=True) + "\n").encode(), json_owner=True)
+
+
+def _atomic_owned_write(root: Path, relative: Path, content: bytes, *, header: str = "", json_owner: bool = False) -> None:
+    if relative.is_absolute() or ".." in relative.parts: raise FrontendGenerationError("unsafe output path")
+    descriptors = [os.open(root, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))]
+    existing_identity = None; temporary = f".{relative.name}.{secrets.token_hex(8)}.tmp"
+    try:
+        current = descriptors[0]
+        for part in relative.parts[:-1]:
+            try: os.mkdir(part, 0o755, dir_fd=current)
+            except FileExistsError: pass
+            current = os.open(part, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0), dir_fd=current); descriptors.append(current)
+        try:
+            existing = os.open(relative.name, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0), dir_fd=current)
+        except FileNotFoundError: existing = None
+        if existing is not None:
+            try:
+                info = os.fstat(existing)
+                if not stat.S_ISREG(info.st_mode): raise FrontendGenerationError("owned output is not regular")
+                old = b"".join(iter(lambda: os.read(existing, 1024 * 1024), b""))
+                json_owned = False
+                if json_owner:
+                    try: json_owned = json.loads(old).get("created_by") == "generating-frontend"
+                    except (json.JSONDecodeError, UnicodeDecodeError, AttributeError): pass
+                owned = (header and old.startswith(header.encode())) or json_owned
+                if old != content and not owned: raise FrontendGenerationError("refusing to overwrite unowned file")
+                existing_identity = (info.st_dev, info.st_ino)
+            finally: os.close(existing)
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=current)
+        try:
+            view = memoryview(content)
+            while view: view = view[os.write(fd, view):]
+            os.fsync(fd)
+        finally: os.close(fd)
+        try:
+            now = os.stat(relative.name, dir_fd=current, follow_symlinks=False)
+            if existing_identity != (now.st_dev, now.st_ino): raise FrontendGenerationError("output destination changed during publication")
+        except FileNotFoundError:
+            if existing_identity is not None: raise FrontendGenerationError("output destination disappeared")
+        os.replace(temporary, relative.name, src_dir_fd=current, dst_dir_fd=current); os.fsync(current)
+    finally:
+        try: os.unlink(temporary, dir_fd=descriptors[-1])
+        except FileNotFoundError: pass
+        for descriptor in reversed(descriptors): os.close(descriptor)
 
 
 def generate(ir: dict, target: Path, adapter: str, corrections: dict | None, overwrite: bool = False) -> list[Path]:
@@ -233,8 +280,7 @@ def generate(ir: dict, target: Path, adapter: str, corrections: dict | None, ove
             report["skipped"].append(relative.as_posix())
             continue
         outcome = "updated" if destination.exists() else "created"
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_text(content, encoding="utf-8")
+        _atomic_owned_write(target, relative, content.encode(), header=OWNERSHIP_HEADERS[relative.suffix])
         report[outcome].append(relative.as_posix())
     _write_report(target, report)
     return [target / relative for relative in planned]
@@ -256,7 +302,7 @@ def main(argv: list[str] | None = None) -> int:
     for path in outputs:
         relative = path.relative_to(args.target).as_posix()
         evidence = args.target / ".pixsembly/frontend/generated" / relative
-        evidence.parent.mkdir(parents=True, exist_ok=True); shutil.copyfile(path, evidence)
+        _atomic_owned_write(args.target, evidence.relative_to(args.target), path.read_bytes(), header=OWNERSHIP_HEADERS[path.suffix])
         manifest_outputs.append({"kind": "frontend_source", "status": "completed",
             "path": evidence.relative_to(args.target / ".pixsembly").as_posix(),
             "checksum": "sha256:" + hashlib.sha256(evidence.read_bytes()).hexdigest()})
@@ -264,8 +310,8 @@ def main(argv: list[str] | None = None) -> int:
         "revision": 1, "inputs": [], "outputs": manifest_outputs,
         "approval": {"required": False, "status": "not_required", "approved_by": None},
         "errors": [], "created_by": "generating-frontend"}
-    manifest_path = args.target / ".pixsembly/frontend/manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    _atomic_owned_write(args.target, Path(".pixsembly/frontend/manifest.json"),
+                        (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode(), json_owner=True)
     return 0
 
 

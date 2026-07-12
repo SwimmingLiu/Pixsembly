@@ -518,6 +518,16 @@ class UiIrWriterTests(unittest.TestCase):
             self.assertEqual(list(outside.iterdir()), [])
 
 class UiIrValidationTests(unittest.TestCase):
+    def test_success_manifest_symlink_victim_is_preserved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            module = load_validator()
+            root = Path(directory); source = self.produce_ir(root)
+            victim = root / "victim.json"; victim.write_text("owned")
+            manifest = root / ".pixsembly/ui-ir/manifest.json"; manifest.symlink_to(victim)
+            with self.assertRaises((OSError, module.ValidationError)):
+                module.validate_ui_ir(root, source, "home")
+            self.assertEqual(victim.read_text(), "owned")
+
     def write_ir(self, root: Path, value: dict | None = None) -> Path:
         path = root / ".pixsembly/ui-ir/screens/home.json"
         path.parent.mkdir(parents=True)

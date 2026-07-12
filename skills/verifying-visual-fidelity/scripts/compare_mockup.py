@@ -219,10 +219,48 @@ def main() -> int:
         "mode": "interactive", "revision": 1, "inputs": [], "outputs": outputs,
         "approval": {"required": False, "status": "not_required", "approved_by": None},
         "errors": [], "created_by": "verifying-visual-fidelity"}
-    manifest_path = root / ".pixsembly/verification/manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    _publish_manifest(root, manifest)
     print(json.dumps(result, indent=2))
     return 0
+
+
+def _publish_manifest(root: Path, value: dict) -> None:
+    descriptors = [os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)]; existing_identity = None
+    temporary = f".manifest.{os.getpid()}.{id(value)}.tmp"
+    try:
+        current = descriptors[0]
+        for part in (".pixsembly", "verification"):
+            try: os.mkdir(part, 0o755, dir_fd=current)
+            except FileExistsError: pass
+            current = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=current); descriptors.append(current)
+        try: existing = os.open("manifest.json", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=current)
+        except FileNotFoundError: existing = None
+        if existing is not None:
+            try:
+                info = os.fstat(existing); old = b"".join(iter(lambda: os.read(existing, 1024 * 1024), b""))
+                try: owned = json.loads(old).get("created_by") == "verifying-visual-fidelity"
+                except (json.JSONDecodeError, UnicodeDecodeError, AttributeError): owned = False
+                if not stat.S_ISREG(info.st_mode) or not owned:
+                    raise ValueError("refusing to replace unowned verification manifest")
+                existing_identity = (info.st_dev, info.st_ino)
+            finally: os.close(existing)
+        content = (json.dumps(value, indent=2, sort_keys=True) + "\n").encode()
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=current)
+        try:
+            view = memoryview(content)
+            while view: view = view[os.write(fd, view):]
+            os.fsync(fd)
+        finally: os.close(fd)
+        try:
+            now = os.stat("manifest.json", dir_fd=current, follow_symlinks=False)
+            if existing_identity != (now.st_dev, now.st_ino): raise ValueError("verification manifest destination changed")
+        except FileNotFoundError:
+            if existing_identity is not None: raise ValueError("verification manifest disappeared")
+        os.replace(temporary, "manifest.json", src_dir_fd=current, dst_dir_fd=current); os.fsync(current)
+    finally:
+        try: os.unlink(temporary, dir_fd=descriptors[-1])
+        except FileNotFoundError: pass
+        for descriptor in reversed(descriptors): os.close(descriptor)
 
 
 if __name__ == "__main__":

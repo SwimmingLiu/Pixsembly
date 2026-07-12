@@ -12,8 +12,9 @@
 
 - No paid provider or non-loopback socket.
 - No runner-written owner artifact or completed stage manifest.
-- Every ledger claim includes command, exit code, and checksum-valid owner output.
-- Output cleanup is confined to a sentinel-owned directory and rejects unowned/nonempty paths.
+- Every ledger claim includes command, exit code, and an immediate checksum-valid snapshot of each changed owner output.
+- Output setup accepts only a nonexistent or empty real directory, rejects symlink ancestors and all nonempty directories, and never recursively deletes output.
+- Provider accounting is derived from traffic: exactly two calls total (one mockup and one asset), with zero calls on asset resume.
 
 ---
 

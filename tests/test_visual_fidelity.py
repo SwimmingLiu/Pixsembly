@@ -6,6 +6,7 @@ import math
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import contextmanager
@@ -77,6 +78,15 @@ class ComparisonTests(unittest.TestCase):
             report = json.loads(Path(result["artifacts"]["report"]).read_text())
             self.assertNotIn("text", report)
             self.assertNotIn("styles", report)
+
+    def test_cli_manifest_symlink_victim_is_preserved(self):
+        with project_run() as (root, run):
+            victim = root / "victim.json"; victim.write_text("owned")
+            manifest = root / ".pixsembly/verification/manifest.json"; manifest.parent.mkdir(parents=True, exist_ok=True); manifest.symlink_to(victim)
+            result = subprocess.run([sys.executable, str(COMPARE_SCRIPT), str(FIXTURES / "reference.png"),
+                                     str(FIXTURES / "matching.png"), "--output-dir", str(run)], cwd=root,
+                                    text=True, capture_output=True)
+            self.assertNotEqual(result.returncode, 0); self.assertEqual(victim.read_text(), "owned")
 
     def test_isolated_differences_have_only_measured_category_and_targeted_map(self):
         for kind in ("geometry", "color", "asset"):

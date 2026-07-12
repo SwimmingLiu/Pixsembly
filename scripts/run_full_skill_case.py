@@ -7,6 +7,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import ipaddress
 import shutil
 import subprocess
 import sys
@@ -27,22 +28,60 @@ def sha(path: Path) -> str:
 
 def prepare_output(path: Path) -> Path:
     path = path.expanduser().absolute()
-    if path.is_symlink(): raise RuntimeError("output must not be a symlink")
-    if path.exists() and any(path.iterdir()):
-        sentinel = path / SENTINEL
-        if not sentinel.is_file() or sentinel.read_text(encoding="utf-8") != "aurora-weather-v1\n":
-            raise RuntimeError("refusing nonempty unowned output")
-        resolved = path.resolve(); parent = resolved.parent
-        if resolved == parent or resolved == Path("/"): raise RuntimeError("unsafe output")
-        shutil.rmtree(resolved)
-    path.mkdir(parents=True, exist_ok=True)
-    (path / SENTINEL).write_text("aurora-weather-v1\n", encoding="utf-8")
+    current = Path(path.anchor)
+    for part in path.parts[1:-1]:
+        current /= part
+        if current.is_symlink(): raise RuntimeError("output ancestor must not be a symlink")
+    if path.exists():
+        if path.is_symlink() or not path.is_dir(): raise RuntimeError("output must be a real directory")
+        if any(path.iterdir()): raise RuntimeError("refusing nonempty output")
+    else:
+        if path.parent.is_symlink() or not path.parent.is_dir(): raise RuntimeError("output parent must be a real directory")
+        os.mkdir(path, 0o755)
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        sentinel = os.open(SENTINEL, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=descriptor)
+        try: os.write(sentinel, b"aurora-weather-v1\n"); os.fsync(sentinel)
+        finally: os.close(sentinel)
+    finally: os.close(descriptor)
     return path.resolve()
+
+
+def audit_chrome_netlog(value: object) -> None:
+    def visit(item: object, key: str = "") -> None:
+        if isinstance(item, dict):
+            for child_key, child in item.items(): visit(child, str(child_key).lower())
+        elif isinstance(item, list):
+            for child in item: visit(child, key)
+        elif isinstance(item, str) and any(token in key for token in ("remote_endpoint", "peer_address")):
+            host = item.rsplit(":", 1)[0].strip("[]")
+            try: allowed = ipaddress.ip_address(host).is_loopback
+            except ValueError: allowed = host in {"localhost", ""}
+            if not allowed: raise RuntimeError(f"Chrome observed non-loopback endpoint: {item}")
+    visit(value)
 
 
 class Workflow:
     def __init__(self, root: Path):
-        self.root = root; self.ledger = {skill: {"skill": skill, "commands": [], "artifacts": []} for skill in SKILLS}
+        self.root = root; self.sequence = 0; self.state: dict[str, str] = {}
+        self.ledger = {skill: {"skill": skill, "commands": [], "artifacts": []} for skill in SKILLS
+        }
+
+    def snapshot_changes(self) -> list[dict[str, object]]:
+        self.sequence += 1; produced = []; current = {}
+        for path in self.root.rglob("*"):
+            if not path.is_file() or ".pixsembly-audit" in path.parts: continue
+            relative = path.relative_to(self.root).as_posix(); checksum = sha(path); current[relative] = checksum
+            if self.state.get(relative) == checksum: continue
+            snapshot = self.root / ".pixsembly-audit" / f"{self.sequence:04d}" / relative
+            snapshot.parent.mkdir(parents=True, exist_ok=True); shutil.copyfile(path, snapshot)
+            revision = None
+            if path.name == "manifest.json":
+                try: revision = json.loads(path.read_text(encoding="utf-8")).get("revision")
+                except (OSError, json.JSONDecodeError): pass
+            produced.append({"path": relative, "checksum": checksum, "revision": revision,
+                             "snapshot_path": snapshot.relative_to(self.root).as_posix(), "snapshot_checksum": sha(snapshot)})
+        self.state = current; return produced
 
     def command(self, skill: str, argv: list[object], *, cwd: Path | None = None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         command = [str(item) for item in argv]
@@ -50,7 +89,8 @@ class Workflow:
         result = subprocess.run(command, cwd=cwd, env=process_env, text=True, capture_output=True)
         logged = list(command)
         if "--api-key" in logged: logged[logged.index("--api-key") + 1] = "******"
-        self.ledger[skill]["commands"].append({"argv": logged, "exit_code": result.returncode,
+        produced = self.snapshot_changes()
+        self.ledger[skill]["commands"].append({"argv": logged, "exit_code": result.returncode, "produced": produced,
                                                 "stdout_sha256": hashlib.sha256(result.stdout.encode()).hexdigest(),
                                                 "stderr_sha256": hashlib.sha256(result.stderr.encode()).hexdigest()})
         if result.returncode: raise RuntimeError(f"command failed: {command!r}: {result.stderr}")
@@ -137,18 +177,24 @@ def main() -> int:
     capture = script("skills/verifying-visual-fidelity/scripts/capture_page.sh"); compare = script("skills/verifying-visual-fidelity/scripts/compare_mockup.py")
     chrome_env = {"PIXSEMBLY_CHROME": chrome_path()}; runs = out / ".pixsembly/verification/runs"
     baseline_png = runs / "render/candidate.png"
-    flow.command("verifying-visual-fidelity", [capture, index.as_uri(), "800x600", baseline_png], cwd=out, env=chrome_env)
+    baseline_netlog = out / ".pixsembly/verification/baseline-netlog.json"
+    flow.command("verifying-visual-fidelity", [capture, index.as_uri(), "800x600", baseline_png], cwd=out, env={**chrome_env, "PIXSEMBLY_NETLOG": str(baseline_netlog)})
+    audit_chrome_netlog(json.loads(baseline_netlog.read_text(encoding="utf-8")))
     flow.command("verifying-visual-fidelity", [py, compare, mockup, baseline_png, "--output-dir", runs / "baseline"], cwd=out)
     shift_input = out / "shift-input.json"; shift_input.write_text('{"styles":{"aurora-home":{"transform":"translateX(24px)"}}}\n')
     flow.command("generating-frontend", [py, frontend_script, ui_ir, out, "--adapter", "html", "--corrections", shift_input, "--overwrite"])
     shifted_png = runs / "shifted-render/candidate.png"
-    flow.command("verifying-visual-fidelity", [capture, index.as_uri(), "800x600", shifted_png], cwd=out, env=chrome_env)
+    shifted_netlog = out / ".pixsembly/verification/shifted-netlog.json"
+    flow.command("verifying-visual-fidelity", [capture, index.as_uri(), "800x600", shifted_png], cwd=out, env={**chrome_env, "PIXSEMBLY_NETLOG": str(shifted_netlog)})
+    audit_chrome_netlog(json.loads(shifted_netlog.read_text(encoding="utf-8")))
     flow.command("verifying-visual-fidelity", [py, compare, mockup, shifted_png, "--output-dir", runs / "shift"], cwd=out)
     correction_route = flow.command("using-pixsembly", [py, script("skills/using-pixsembly/scripts/pixsembly_state.py"), "next", out])
     correction_file = out / json.loads(correction_route.stdout)["correction_file"]
     flow.command("generating-frontend", [py, frontend_script, ui_ir, out, "--adapter", "html", "--corrections", correction_file, "--overwrite"])
     corrected_png = runs / "corrected-render/candidate.png"
-    flow.command("verifying-visual-fidelity", [capture, index.as_uri(), "800x600", corrected_png], cwd=out, env=chrome_env)
+    corrected_netlog = out / ".pixsembly/verification/corrected-netlog.json"
+    flow.command("verifying-visual-fidelity", [capture, index.as_uri(), "800x600", corrected_png], cwd=out, env={**chrome_env, "PIXSEMBLY_NETLOG": str(corrected_netlog)})
+    audit_chrome_netlog(json.loads(corrected_netlog.read_text(encoding="utf-8")))
     flow.command("verifying-visual-fidelity", [py, compare, mockup, corrected_png, "--output-dir", runs / "corrected"], cwd=out)
     stop_path = out / ".pixsembly/verification/loop-decision.json"
     flow.command("verifying-visual-fidelity", [py, script("skills/verifying-visual-fidelity/scripts/verification_loop.py"),
@@ -160,7 +206,9 @@ def main() -> int:
     for entry in flow.ledger.values():
         for item in entry["artifacts"]:
             item["checksum"] = sha(out / item["path"])
-    report = {"ledger": list(flow.ledger.values()), "provider_calls_path": calls_path.name,
+    provider_accounting = {"provider_calls_total": len(mockup_calls) + len(asset_calls) + len(resume_calls),
+        "asset_provider_calls": len(asset_calls), "mockup_provider_calls": len(mockup_calls), "resume_provider_calls": len(resume_calls)}
+    report = {"ledger": list(flow.ledger.values()), "provider_calls_path": calls_path.name, "provider_accounting": provider_accounting,
               "visual_scores": [json.loads((runs / name / "report.json").read_text())["score"] for name in ("baseline", "shift", "corrected")],
               "stop": json.loads(stop_path.read_text())}
     (out / "case-report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")

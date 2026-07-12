@@ -22,8 +22,11 @@ if [[ -n ${PIXSEMBLY_CHROME:-} ]]; then
     exit 3
   fi
   mkdir -p "$(dirname "$output")"
+  netlog=()
+  [[ -n ${PIXSEMBLY_NETLOG:-} ]] && netlog=("--log-net-log=$PIXSEMBLY_NETLOG" "--net-log-capture-mode=Everything")
   "$PIXSEMBLY_CHROME" --headless --disable-gpu --disable-background-networking --disable-component-update \
-    --disable-sync --no-first-run --hide-scrollbars --force-device-scale-factor=1 \
+    --disable-sync --no-first-run --no-proxy-server '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost' \
+    "${netlog[@]}" --hide-scrollbars --force-device-scale-factor=1 \
     --window-size="$width,$height" --screenshot="$output" "$url" >/dev/null 2>&1
   exit 0
 fi

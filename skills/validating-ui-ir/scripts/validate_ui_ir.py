@@ -414,12 +414,16 @@ def validate_document(value: Any, root: Path, screen_id: str) -> list[dict[str, 
     return c.errors
 
 
-def atomic_create(path: Path, value: dict[str, Any]) -> None:
-    root = path.parents[3].resolve(); flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
+def atomic_create(path: Path, value: dict[str, Any], project_root: Path | None = None) -> None:
+    absolute = path.absolute()
+    if project_root is None:
+        parts = absolute.parts; index = parts.index(".pixsembly"); project_root = Path(*parts[:index])
+    root = project_root.resolve(); relative = absolute.relative_to(root)
+    flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
     descriptors: list[int] = []; temporary = f".{path.name}.{secrets.token_hex(12)}.tmp"; promoted: tuple[int, int] | None = None
     try:
         current = os.open(root, flags); descriptors.append(current)
-        for part in (".pixsembly", "ui-ir", "validation"):
+        for part in relative.parts[:-1]:
             try: next_fd = os.open(part, flags, dir_fd=current)
             except FileNotFoundError:
                 os.mkdir(part, dir_fd=current); next_fd = os.open(part, flags, dir_fd=current)
@@ -461,7 +465,7 @@ def validate_ui_ir(project_root: Path, ui_ir_path: Path, screen_id: str) -> Path
     else: report_errors = validate_document(value, root, screen_id)
     report = {"schema_version": "1.0", "screen_id": screen_id, "valid": not report_errors,
               "source_path": source.relative_to(root).as_posix(), "source_checksum": source_checksum, "errors": report_errors}
-    destination = root / ".pixsembly/ui-ir/validation" / f"{screen_id}.json"; atomic_create(destination, report)
+    destination = root / ".pixsembly/ui-ir/validation" / f"{screen_id}.json"; atomic_create(destination, report, root)
     if report["valid"]:
         manifest = {"schema_version": "1.0", "stage": "ui-ir", "status": "completed", "mode": "interactive",
             "revision": 1, "inputs": [], "outputs": [
@@ -470,7 +474,7 @@ def validate_ui_ir(project_root: Path, ui_ir_path: Path, screen_id: str) -> Path
             "approval": {"required": False, "status": "not_required", "approved_by": None},
             "errors": [], "created_by": "validating-ui-ir"}
         manifest_path = root / ".pixsembly/ui-ir/manifest.json"
-        manifest_path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        atomic_create(manifest_path, manifest, root)
     return destination
 
 

@@ -4,6 +4,7 @@ import importlib.util
 import json
 import tempfile
 import unittest
+import os
 from pathlib import Path
 
 
@@ -92,6 +93,15 @@ class StackSelectionTests(unittest.TestCase):
 
 
 class GenerationTests(unittest.TestCase):
+    def test_owner_publication_rejects_symlinked_frontend_parent_without_external_write(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as outside_directory:
+            target = Path(directory); outside = Path(outside_directory)
+            (target / ".pixsembly").mkdir(); (target / ".pixsembly/frontend").symlink_to(outside, target_is_directory=True)
+            with self.assertRaises((OSError, module.FrontendGenerationError)):
+                module.generate(sample_ir(), target, "html", None)
+            self.assertEqual(list(outside.iterdir()), [])
+
     def test_css_has_exact_leading_header_and_regenerates_after_token_change(self):
         module = load_module()
         with tempfile.TemporaryDirectory() as directory:
