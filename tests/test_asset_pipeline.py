@@ -15,6 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MODULE_PATH = ROOT / "skills/planning-image-assets/scripts/asset_plan.py"
 PROMPT_MODULE_PATH = ROOT / "skills/writing-asset-prompts/scripts/asset_prompts.py"
 GENERATION_MODULE_PATH = ROOT / "skills/generating-image-assets/scripts/generate_assets.py"
+PREPARATION_MODULE_PATH = ROOT / "skills/preparing-transparent-assets/scripts/prepare_image_asset.py"
+ASSET_FIXTURES = ROOT / "tests/fixtures/assets"
 
 
 def load_module():
@@ -747,6 +749,171 @@ class AssetPromptTestsContinued(unittest.TestCase):
             self.assertEqual(list(preserved.iterdir()), [])
             self.assertEqual(manifest_path.read_bytes(), before_manifest)
 
+
+class TransparentPreparationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("preparing_transparent_assets", PREPARATION_MODULE_PATH)
+        module = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        cls.preparer = module
+
+    def write_workspace(self, root: Path, jobs: list[tuple[str, str]]) -> Path:
+        assets_root = root / ".pixsembly/assets"
+        raw_root = assets_root / "raw/dashboard"
+        raw_root.mkdir(parents=True)
+        plan_assets = []
+        outputs = []
+        for asset_id, mode in jobs:
+            fixture = ASSET_FIXTURES / {
+                "key_color": "key-color.png",
+                "white_to_alpha": "white-highlight.png",
+                "opaque": "opaque.png",
+            }[mode]
+            raw = raw_root / f"{asset_id}.png"
+            raw.write_bytes(fixture.read_bytes())
+            raw_checksum = "sha256:" + __import__("hashlib").sha256(raw.read_bytes()).hexdigest()
+            if mode == "key_color":
+                strategy = {"needs_transparency": True, "mode": mode, "color": "#00ff00",
+                            "threshold": 24, "feather": 96, "despill": True,
+                            "edge_contract": 0, "padding": 1}
+            elif mode == "white_to_alpha":
+                strategy = {"needs_transparency": True, "mode": mode,
+                            "threshold": 248, "feather": 8, "edge_contract": 0, "padding": 1}
+            else:
+                strategy = {"needs_transparency": False, "mode": "opaque"}
+            plan_assets.append({"id": asset_id, "status": "confirmed", "background_strategy": strategy})
+            outputs.append({"kind": "asset_raw", "status": "completed", "state": "generated_raw",
+                            "screen_id": "dashboard", "asset_id": asset_id,
+                            "path": f"assets/raw/dashboard/{asset_id}.png", "checksum": raw_checksum})
+        plan = {"schema_version": "1.0", "stage": "assets", "status": "awaiting_approval",
+                "review_round": 1, "project_name": "acme",
+                "screens": [{"id": "dashboard", "assets": plan_assets}]}
+        manifest = {"schema_version": "1.0", "stage": "assets", "status": "awaiting_approval",
+                    "mode": "interactive", "revision": 1, "inputs": [], "outputs": outputs,
+                    "approval": {"required": True, "status": "approved", "approved_by": "user"},
+                    "errors": [], "created_by": "test"}
+        (assets_root / "assets-plan.json").write_text(json.dumps(plan), encoding="utf-8")
+        manifest_path = assets_root / "manifest.json"
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        return manifest_path
+
+    def test_key_color_transparency_preserves_white_and_removes_chroma_fringe(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.write_workspace(root, [("glass-orb", "key_color")])
+
+            self.assertEqual(self.preparer.cli_main(["prepare-assets", "--project-root", str(root)]), 0)
+
+            with Image.open(root / ".pixsembly/assets/prepared/dashboard/glass-orb.png") as output:
+                self.assertEqual(output.mode, "RGBA")
+                self.assertEqual(output.size, (8, 8))
+                alpha = output.getchannel("A")
+                self.assertEqual(alpha.getbbox(), (1, 1, 7, 7))
+                self.assertEqual(output.getpixel((0, 0))[3], 0)
+                self.assertEqual(output.getpixel((4, 4))[:3], (255, 255, 255))
+                self.assertGreater(output.getpixel((4, 4))[3], 240)
+                for y in range(output.height):
+                    for x in range(output.width):
+                        red, green, blue, value = output.getpixel((x, y))
+                        if 0 < value < 255:
+                            self.assertLessEqual(green - max(red, blue), 12)
+
+    def test_white_to_alpha_only_removes_edge_connected_white(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.write_workspace(root, [("white-glass", "white_to_alpha")])
+
+            self.assertEqual(self.preparer.cli_main(["prepare-assets", "--project-root", str(root)]), 0)
+
+            with Image.open(root / ".pixsembly/assets/prepared/dashboard/white-glass.png") as output:
+                self.assertEqual(output.getpixel((0, 0))[3], 0)
+                self.assertEqual(output.getpixel((3, 3))[:3], (255, 255, 255))
+                self.assertGreater(output.getpixel((3, 3))[3], 240)
+
+    def test_opaque_input_is_byte_for_byte_passed_through_without_alpha(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest_path = self.write_workspace(root, [("hero-backdrop", "opaque")])
+            source = root / ".pixsembly/assets/raw/dashboard/hero-backdrop.png"
+
+            self.assertEqual(self.preparer.cli_main(["prepare-assets", "--project-root", str(root)]), 0)
+
+            output = root / ".pixsembly/assets/prepared/dashboard/hero-backdrop.png"
+            self.assertEqual(output.read_bytes(), source.read_bytes())
+            with Image.open(output) as opened:
+                self.assertEqual(opened.mode, "RGB")
+            metadata = json.loads(output.with_suffix(".png.json").read_text())
+            self.assertEqual(metadata["state"], "post_processed")
+            self.assertEqual(metadata["background_strategy"]["mode"], "opaque")
+            manifest = json.loads(manifest_path.read_text())
+            record = next(item for item in manifest["outputs"] if item["kind"] == "prepared_asset")
+            self.assertEqual(record["path"], "assets/prepared/dashboard/hero-backdrop.png")
+
+    def test_strategy_is_required_and_never_guessed_from_white_pixels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest_path = self.write_workspace(root, [("white-glass", "white_to_alpha")])
+            plan_path = root / ".pixsembly/assets/assets-plan.json"
+            plan = json.loads(plan_path.read_text())
+            del plan["screens"][0]["assets"][0]["background_strategy"]
+            plan_path.write_text(json.dumps(plan), encoding="utf-8")
+            before = manifest_path.read_bytes()
+
+            self.assertEqual(self.preparer.cli_main(["prepare-assets", "--project-root", str(root)]), 1)
+
+            self.assertFalse((root / ".pixsembly/assets/prepared").exists())
+            self.assertEqual(manifest_path.read_bytes(), before)
+
+    def test_outputs_are_immutable_and_batch_preflighted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest_path = self.write_workspace(root, [("glass-orb", "key_color"), ("owned", "opaque")])
+            prepared = root / ".pixsembly/assets/prepared/dashboard"
+            prepared.mkdir(parents=True)
+            owned = prepared / "owned.png"
+            owned.write_bytes(b"user-owned")
+            before = manifest_path.read_bytes()
+
+            self.assertEqual(self.preparer.cli_main(["prepare-assets", "--project-root", str(root)]), 1)
+
+            self.assertEqual(owned.read_bytes(), b"user-owned")
+            self.assertFalse((prepared / "glass-orb.png").exists())
+            self.assertEqual(manifest_path.read_bytes(), before)
+
+    def test_symlink_destination_escape_is_rejected_before_writes(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside_tmp:
+            root = Path(tmp)
+            manifest_path = self.write_workspace(root, [("glass-orb", "key_color")])
+            before = manifest_path.read_bytes()
+            (root / ".pixsembly/assets/prepared").symlink_to(Path(outside_tmp), target_is_directory=True)
+
+            self.assertEqual(self.preparer.cli_main(["prepare-assets", "--project-root", str(root)]), 1)
+
+            self.assertEqual(list(Path(outside_tmp).rglob("*")), [])
+            self.assertEqual(manifest_path.read_bytes(), before)
+
+    def test_manifest_commit_failure_rolls_back_artifacts_and_temporary_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest_path = self.write_workspace(root, [("glass-orb", "key_color")])
+            before = manifest_path.read_bytes()
+
+            with mock.patch.object(Path, "replace", side_effect=OSError("injected commit failure")):
+                self.assertEqual(self.preparer.cli_main(["prepare-assets", "--project-root", str(root)]), 1)
+
+            self.assertEqual(manifest_path.read_bytes(), before)
+            self.assertFalse(manifest_path.with_name(".manifest.json.tmp").exists())
+            self.assertEqual(list((root / ".pixsembly/assets/prepared").rglob("*.png")), [])
+
+    def test_preparation_module_is_self_contained_and_provider_free(self):
+        text = PREPARATION_MODULE_PATH.read_text(encoding="utf-8")
+        for forbidden in ("image_providers", "generate_image", "planning-image-assets", "generating-image-assets"):
+            self.assertNotIn(forbidden, text)
+        help_text = self.preparer.build_parser().format_help()
+        self.assertIn("prepare-assets", help_text)
 
 if __name__ == "__main__":
     unittest.main()
