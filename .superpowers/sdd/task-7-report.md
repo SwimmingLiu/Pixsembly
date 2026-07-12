@@ -50,3 +50,13 @@ provider failures, and never performs image post-processing.
   supplied through provider-specific request implementations.
 - Fresh remediation verification: 8 focused tests and 158 full-suite tests passed;
   script compilation and diff checks passed.
+
+## Completion audit
+
+Added Task 5/Task 7 valid-invalid plan acceptance fixtures, injected staging,
+metadata/serialization, promotion, and manifest-update failures, plus a symlink
+swap after destination preopen. Each failure is asserted redacted and free of raw
+or metadata partials; the swap test proves publication remains on the preopened
+directory inode. The matrix exposed missing screen dimension validation and overly
+broad fault mocks; both were corrected. Fresh results: 11 focused and 161 full
+tests passed, with a clean diff check.

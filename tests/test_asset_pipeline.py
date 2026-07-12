@@ -501,6 +501,69 @@ class AssetGenerationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.generator._IMAGE._PROVIDERS.resolve_model("model", provider_hint="made-up")
 
+    def test_task5_task7_plan_acceptance_matrix(self):
+        producer = load_module()
+        mutations = [lambda p: None, lambda p: p.update(schema_version="2"),
+                     lambda p: p["screens"][0].update(width=True),
+                     lambda p: p["screens"][0]["assets"][0].pop("storage"),
+                     lambda p: p["screens"][0]["assets"][0].update(reference_crop="../escape.png")]
+        for mutate in mutations:
+            with self.subTest(mutate=mutate), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp); manifest_path = self.write_workspace(root)
+                plan_path = root / ".pixsembly/assets/assets-plan.json"; plan = json.loads(plan_path.read_text()); mutate(plan)
+                try: producer.validate_plan(plan); producer_ok = True
+                except producer.PixsemblyError: producer_ok = False
+                try: self.generator.requests_for(root, plan, json.loads(manifest_path.read_text())); consumer_ok = True
+                except self.generator.GenerationError: consumer_ok = False
+                self.assertEqual(consumer_ok, producer_ok)
+
+    def test_post_start_fault_matrix_persists_redacted_failure_without_partials(self):
+        fault_points = ("staging", "metadata", "promotion", "manifest")
+        for fault in fault_points:
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp); manifest_path = self.write_workspace(root)
+                fake = mock.Mock(return_value=(b"png", "image/png", "p", "m"))
+                patches = [mock.patch.object(self.generator, "generate_raw", fake)]
+                if fault == "staging": patches.append(mock.patch.object(Path, "write_bytes", side_effect=OSError("SECRET traceback")))
+                elif fault == "metadata":
+                    original_write = Path.write_text
+                    def fail_metadata(path, *args, **kwargs):
+                        if ".raw-assets-txn-" in str(path) and str(path).endswith(".json"): raise ValueError("SECRET traceback")
+                        return original_write(path, *args, **kwargs)
+                    patches.append(mock.patch.object(Path, "write_text", new=fail_metadata))
+                elif fault == "promotion":
+                    original_replace = self.generator.os.replace
+                    def fail_promotion(src, dst, *args, **kwargs):
+                        if kwargs.get("dst_dir_fd") is not None: raise OSError("SECRET traceback")
+                        return original_replace(src, dst, *args, **kwargs)
+                    patches.append(mock.patch.object(self.generator.os, "replace", new=fail_promotion))
+                else:
+                    original = self.generator.atomic_manifest; calls = 0
+                    def fail_once(path, value):
+                        nonlocal calls; calls += 1
+                        if calls == 2: raise OSError("SECRET traceback")
+                        return original(path, value)
+                    patches.append(mock.patch.object(self.generator, "atomic_manifest", side_effect=fail_once))
+                with patches[0], patches[1]:
+                    self.assertEqual(self.generator.cli_main(["generate-assets", "--project-root", str(root)]), 1)
+                manifest = json.loads(manifest_path.read_text()); serialized = json.dumps(manifest)
+                self.assertIn('"state": "failed"', serialized); self.assertNotIn("SECRET", serialized)
+                self.assertEqual(list((root / ".pixsembly/assets/raw").rglob("*.png")), [])
+
+    def test_symlink_swap_after_preopen_cannot_publish_outside(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside_tmp:
+            root = Path(tmp); self.write_workspace(root); outside = Path(outside_tmp); swapped = False
+            def fake(**kwargs):
+                nonlocal swapped
+                if not swapped:
+                    raw = root / ".pixsembly/assets/raw"; original = raw.with_name("raw-original")
+                    raw.rename(original); raw.symlink_to(outside, target_is_directory=True); swapped = True
+                return b"png", "image/png", "p", "m"
+            with mock.patch.object(self.generator, "generate_raw", side_effect=fake):
+                self.assertEqual(self.generator.cli_main(["generate-assets", "--project-root", str(root)]), 0)
+            self.assertEqual(list(outside.rglob("*")), [])
+            self.assertTrue((root / ".pixsembly/assets/raw-original/dashboard/glass-orb.png").exists())
+
 
 class AssetPromptTestsContinued(unittest.TestCase):
     setUpClass = classmethod(AssetPromptTests.setUpClass.__func__)

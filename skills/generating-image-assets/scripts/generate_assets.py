@@ -98,6 +98,9 @@ def requests_for(root: Path, plan: dict[str, Any], manifest: dict[str, Any]) -> 
         if not isinstance(screen, dict) or not SAFE.fullmatch(str(screen.get("id", ""))) or not isinstance(screen.get("assets"), list):
             raise GenerationError("malformed screen")
         screen_id = screen["id"]
+        for dimension in ("width", "height"):
+            if not isinstance(screen.get(dimension), int) or isinstance(screen[dimension], bool) or screen[dimension] < 1:
+                raise GenerationError(f"screen.{dimension} must be positive integer")
         for asset in screen["assets"]:
             if not isinstance(asset, dict) or not SAFE.fullmatch(str(asset.get("id", ""))):
                 raise GenerationError("malformed asset")
