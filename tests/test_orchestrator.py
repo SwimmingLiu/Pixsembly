@@ -77,7 +77,12 @@ def completed_pipeline(root, *, through):
     by_stage = {}
     for stage, kind in ordered:
         by_stage.setdefault(stage, []).append(output(kind))
-        write_manifest(root, manifest(stage, outputs=list(by_stage[stage])))
+        value = manifest(stage, outputs=list(by_stage[stage]))
+        if "ui_mockup" in {item["kind"] for item in by_stage.get("design", [])} and stage == "design":
+            value["approval"] = {"required": True, "status": "approved", "approved_by": "user"}
+        if "asset_plan" in {item["kind"] for item in by_stage.get("assets", [])} and stage == "assets":
+            value["approval"] = {"required": True, "status": "approved", "approved_by": "user"}
+        write_manifest(root, value)
         if kind == through:
             return
 
@@ -138,6 +143,52 @@ class OrchestratorTests(unittest.TestCase):
             self.state.approve_stage(root, "assets", "user")
             action = self.state.next_action(root)
         self.assertEqual(action, {"action": "run_specialist", "skill": "writing-asset-prompts"})
+
+    def test_both_gates_require_valid_recorded_approval_for_the_manifest_mode(self):
+        cases = [
+            ("design", "ui_mockup", "planning-image-assets"),
+            ("assets", "asset_plan", "writing-asset-prompts"),
+        ]
+        for stage, through, expected_skill in cases:
+            for mode, approver in (("interactive", "user"), ("automatic", "automation")):
+                with self.subTest(stage=stage, mode=mode, validity="valid"):
+                    with tempfile.TemporaryDirectory() as directory:
+                        root = Path(directory)
+                        completed_pipeline(root, through=through)
+                        path = _manifest_path(root, stage)
+                        value = json.loads(path.read_text())
+                        value["mode"] = mode
+                        value["approval"] = {"required": True, "status": "approved", "approved_by": approver}
+                        write_manifest(root, value)
+                        action = self.state.next_action(root)
+                    self.assertEqual(action, {"action": "run_specialist", "skill": expected_skill})
+
+    def test_both_gates_reject_bypass_approval_tuples_in_both_modes(self):
+        cases = [("design", "ui_mockup"), ("assets", "asset_plan")]
+        invalid = [
+            ("interactive", {"required": False, "status": "not_required", "approved_by": None}),
+            ("interactive", {"required": True, "status": "pending", "approved_by": None}),
+            ("interactive", {"required": True, "status": "approved", "approved_by": "automation"}),
+            ("interactive", {"required": True, "status": "approved", "approved_by": None}),
+            ("automatic", {"required": False, "status": "not_required", "approved_by": None}),
+            ("automatic", {"required": True, "status": "pending", "approved_by": None}),
+            ("automatic", {"required": True, "status": "approved", "approved_by": "user"}),
+            ("automatic", {"required": True, "status": "approved", "approved_by": None}),
+        ]
+        for stage, through in cases:
+            for mode, approval in invalid:
+                with self.subTest(stage=stage, mode=mode, approval=approval):
+                    with tempfile.TemporaryDirectory() as directory:
+                        root = Path(directory)
+                        completed_pipeline(root, through=through)
+                        path = _manifest_path(root, stage)
+                        value = json.loads(path.read_text())
+                        value["mode"] = mode
+                        value["approval"] = approval
+                        write_manifest(root, value)
+                        action = self.state.next_action(root)
+                    self.assertIn(action["action"], {"request_mockup_approval", "request_asset_plan_approval", "invalid_state"})
+                    self.assertNotEqual(action.get("action"), "run_specialist")
 
     def test_failed_or_stale_typed_output_reruns_its_owner(self):
         cases = [

@@ -31,6 +31,7 @@ Failed verification routes its persisted correction file back to `generating-fro
 ## Rules
 
 - At `request_mockup_approval` or `request_asset_plan_approval`, stop at that gate. Interactive mode requires explicit user approval. If the user explicitly chose automatic mode, use `automatic`; it records `approved_by: automation`, never `user`, and returns approval-only/load-none. Run a separate `next` command afterward.
+- Cross either gate only when `approval.required` is `true`, `approval.status` is `approved`, and `approved_by` is `user` in interactive mode or `automation` in automatic mode. A missing, mismatched, pending, or non-required tuple must request approval or return `invalid_state`.
 - A typed output is reusable only when its latest record has the expected `kind` and `status: completed`. Failed, stale, or missing output records route to that output's owning specialist.
 - Load exactly one next specialist skill named by the state command. Approval requests and completion load none. Do not load sibling specialists speculatively.
 - For arbitrary-stage entry, require that stage's versioned inputs, create or validate its manifest, run only its owner, and mark affected downstream manifests stale. Do not fabricate missing prerequisites.

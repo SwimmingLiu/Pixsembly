@@ -28,7 +28,10 @@ def _manifest(project_root: Path, stage: str) -> dict | None:
     if not path.exists():
         return None
     value = read_json(path)
-    validate_manifest(value)
+    try:
+        validate_manifest(value)
+    except ValueError as error:
+        value["__invalid__"] = str(error)
     return value
 
 
@@ -39,6 +42,31 @@ def _specialist(name: str, **extra: str) -> dict[str, str]:
 def _output_ready(manifest: dict, kind: str) -> bool:
     matching = [item for item in manifest["outputs"] if item.get("kind") == kind]
     return bool(matching) and matching[-1].get("status") == "completed"
+
+
+def _invalid_manifest(stage: str, manifest: dict) -> dict[str, str] | None:
+    reason = manifest.get("__invalid__")
+    if reason:
+        return {"action": "invalid_state", "stage": stage, "reason": reason}
+    return None
+
+
+def _approval_gate(manifest: dict, stage: str, request_action: str) -> dict[str, str] | None:
+    approval = manifest["approval"]
+    expected_approver = "automation" if manifest["mode"] == "automatic" else "user"
+    if (
+        approval["required"] is True
+        and approval["status"] == "approved"
+        and approval["approved_by"] == expected_approver
+    ):
+        return None
+    if approval["required"] is True and approval["status"] == "pending":
+        return {"action": request_action, "stage": stage}
+    return {
+        "action": "invalid_state",
+        "stage": stage,
+        "reason": f"approval gate requires approved_by {expected_approver}",
+    }
 
 
 def _correction_file(project_root: Path, manifest: dict) -> str | None:
@@ -68,22 +96,34 @@ def _correction_file(project_root: Path, manifest: dict) -> str | None:
 def next_action(project_root: Path) -> dict[str, str]:
     """Return the one next workflow action from persisted manifests."""
     design = _manifest(project_root, "design")
-    if design is None or design["status"] in {"not_started", "stale", "failed"}:
+    if design is None:
+        return _specialist("writing-design-prompts")
+    invalid = _invalid_manifest("design", design)
+    if invalid:
+        return invalid
+    if design["status"] in {"not_started", "stale", "failed"}:
         return _specialist("writing-design-prompts")
     if not _output_ready(design, "design_prompt"):
         return _specialist("writing-design-prompts")
     if not _output_ready(design, "ui_mockup"):
         return _specialist("generating-ui-mockups")
-    if design["status"] == "awaiting_approval":
-        return {"action": "request_mockup_approval", "stage": "design"}
+    gate = _approval_gate(design, "design", "request_mockup_approval")
+    if gate:
+        return gate
 
     assets = _manifest(project_root, "assets")
-    if assets is None or assets["status"] in {"not_started", "stale", "failed"}:
+    if assets is None:
+        return _specialist("planning-image-assets")
+    invalid = _invalid_manifest("assets", assets)
+    if invalid:
+        return invalid
+    if assets["status"] in {"not_started", "stale", "failed"}:
         return _specialist("planning-image-assets")
     if not _output_ready(assets, "asset_plan"):
         return _specialist("planning-image-assets")
-    if assets["status"] == "awaiting_approval":
-        return {"action": "request_asset_plan_approval", "stage": "assets"}
+    gate = _approval_gate(assets, "assets", "request_asset_plan_approval")
+    if gate:
+        return gate
     if not _output_ready(assets, "asset_prompt"):
         return _specialist("writing-asset-prompts")
     if not _output_ready(assets, "raw_asset"):
@@ -92,7 +132,12 @@ def next_action(project_root: Path) -> dict[str, str]:
         return _specialist("preparing-transparent-assets")
 
     ui_ir = _manifest(project_root, "ui-ir")
-    if ui_ir is None or ui_ir["status"] in {"not_started", "stale", "failed"}:
+    if ui_ir is None:
+        return _specialist("extracting-ui-ir")
+    invalid = _invalid_manifest("ui-ir", ui_ir)
+    if invalid:
+        return invalid
+    if ui_ir["status"] in {"not_started", "stale", "failed"}:
         return _specialist("extracting-ui-ir")
     if not _output_ready(ui_ir, "ui_ir"):
         return _specialist("extracting-ui-ir")
@@ -100,6 +145,10 @@ def next_action(project_root: Path) -> dict[str, str]:
         return _specialist("validating-ui-ir")
 
     frontend = _manifest(project_root, "frontend")
+    if frontend is not None:
+        invalid = _invalid_manifest("frontend", frontend)
+        if invalid:
+            return invalid
     if (
         frontend is None
         or frontend["status"] in {"not_started", "stale", "failed"}
@@ -108,6 +157,10 @@ def next_action(project_root: Path) -> dict[str, str]:
         return _specialist("generating-frontend")
 
     verification = _manifest(project_root, "verification")
+    if verification is not None:
+        invalid = _invalid_manifest("verification", verification)
+        if invalid:
+            return invalid
     if verification is None or verification["status"] in {"not_started", "running", "stale"}:
         return _specialist("verifying-visual-fidelity")
     if verification["status"] == "failed":
