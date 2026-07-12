@@ -106,10 +106,19 @@ class SkillLayoutTests(unittest.TestCase):
 
     def test_isolation_scanner_allows_own_scripts_and_shared_schemas(self):
         verifier = load_verifier()
+        cases = {
+            "safe_paths.py": "from pathlib import Path\np = Path('scripts/tool.py')\ns = Path('../../schemas/ui-ir.schema.json')\n",
+            "print_labels.py": "print('writing-design-prompts', 'scripts')\n",
+            "tuple_labels.py": "labels = ('writing-design-prompts', 'scripts')\n",
+            "list_labels.py": "labels = ['writing-design-prompts', 'scripts']\n",
+            "set_labels.py": "labels = {'writing-design-prompts', 'scripts'}\n",
+        }
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "safe.py"
-            path.write_text("from pathlib import Path\np = Path('scripts/tool.py')\ns = Path('../../schemas/ui-ir.schema.json')\n", encoding="utf-8")
-            self.assertEqual(verifier.sibling_script_references("using-pixsembly", path), [])
+            for filename, source in cases.items():
+                path = Path(directory) / filename
+                path.write_text(source, encoding="utf-8")
+                with self.subTest(filename=filename):
+                    self.assertEqual(verifier.sibling_script_references("using-pixsembly", path), [])
 
     def test_installation_surface_is_documented_and_verifiable(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")

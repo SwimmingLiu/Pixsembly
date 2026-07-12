@@ -50,6 +50,24 @@ def _normalized_reference(value: str) -> str:
     return re.sub(r"/+", "/", value.replace("\\", "/").replace(".", "/").replace("_", "-").lower())
 
 
+def _call_name(node: ast.AST) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        prefix = _call_name(node.value)
+        return f"{prefix}.{node.attr}" if prefix else node.attr
+    return ""
+
+
+def _is_path_call(node: ast.Call) -> bool:
+    name = _call_name(node.func)
+    return name in {
+        "Path", "PurePath", "PurePosixPath", "PureWindowsPath",
+        "pathlib.Path", "pathlib.PurePath", "pathlib.PurePosixPath", "pathlib.PureWindowsPath",
+        "os.path.join", "posixpath.join", "ntpath.join",
+    }
+
+
 def _static_string(node: ast.AST, bindings: dict[str, str]) -> str | None:
     """Conservatively resolve string/path-shaped AST without executing it."""
     if isinstance(node, ast.Constant) and isinstance(node.value, (str, int)):
@@ -67,7 +85,9 @@ def _static_string(node: ast.AST, bindings: dict[str, str]) -> str | None:
     if isinstance(node, ast.FormattedValue):
         return _static_string(node.value, bindings)
     if isinstance(node, ast.Call):
-        parts = [_static_string(argument, bindings) for argument in node.args]
+        if not _is_path_call(node):
+            return None
+        parts = [_static_string(argument.value if isinstance(argument, ast.Starred) else argument, bindings) for argument in node.args]
         resolved = [part for part in parts if part is not None]
         return "/".join(resolved) if resolved else None
     if isinstance(node, ast.Attribute):
@@ -101,7 +121,12 @@ def _python_references(tree: ast.AST) -> list[str]:
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             prefix = f"{node.module}." if isinstance(node, ast.ImportFrom) and node.module else ""
             values.extend(prefix + alias.name for alias in node.names)
-        value = _static_string(node, bindings)
+        is_path_expression = (
+            isinstance(node, (ast.BinOp, ast.JoinedStr))
+            or isinstance(node, ast.Call) and _is_path_call(node)
+            or isinstance(node, ast.Constant) and isinstance(node.value, str) and ("/" in node.value or "\\" in node.value)
+        )
+        value = _static_string(node, bindings) if is_path_expression else None
         if value is not None:
             values.append(value)
     return values
