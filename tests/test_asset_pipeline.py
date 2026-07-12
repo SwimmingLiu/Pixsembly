@@ -1175,6 +1175,44 @@ class TransparentPreparationTests(unittest.TestCase):
                     os.fstat(descriptor)
             self.assert_no_preparation_residue(root, manifest_path, before)
 
+    def test_destination_leaf_race_closes_current_descriptor_and_preserves_owner_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest_path = self.write_workspace(root, [("glass-orb", "key_color")])
+            before = manifest_path.read_bytes()
+            destination_parent = root / ".pixsembly/assets/prepared/dashboard"
+            raced_leaf = destination_parent / "glass-orb.png"
+            destination_descriptors: list[int] = []
+            closed: list[int] = []
+            real_open = self.preparer.os.open
+            real_close = self.preparer.os.close
+
+            def open_then_race(path, flags, *args, **kwargs):
+                descriptor = real_open(path, flags, *args, **kwargs)
+                if isinstance(path, Path) and path.as_posix().endswith("/.pixsembly/assets/prepared/dashboard"):
+                    closed.clear()
+                    destination_descriptors.append(descriptor)
+                    raced_leaf.write_bytes(b"race-owned")
+                return descriptor
+
+            def track_close(descriptor):
+                closed.append(descriptor)
+                return real_close(descriptor)
+
+            with mock.patch.object(self.preparer.os, "open", side_effect=open_then_race), \
+                 mock.patch.object(self.preparer.os, "close", side_effect=track_close):
+                self.assertEqual(self.preparer.cli_main(["prepare-assets", "--project-root", str(root)]), 1)
+
+            self.assertEqual(len(destination_descriptors), 1)
+            descriptor = destination_descriptors[0]
+            self.assertIn(descriptor, closed)
+            with self.assertRaises(OSError):
+                os.fstat(descriptor)
+            self.assertEqual(raced_leaf.read_bytes(), b"race-owned")
+            self.assertFalse(raced_leaf.with_suffix(".png.json").exists())
+            self.assertEqual(list((root / ".pixsembly/assets").glob(".prepared-assets-txn-*")), [])
+            self.assertEqual(manifest_path.read_bytes(), before)
+
     def test_manifest_read_failure_creates_no_transaction_or_descriptor(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

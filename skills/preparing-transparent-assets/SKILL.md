@@ -22,7 +22,9 @@ signal to remove white.
    destination, and conflict before processing. Raw files are opened without
    following either parent or leaf symlinks. The batch is then published
    transactionally with cleanup covering manifest reads, directory creation,
-   descriptor opening, staging, promotion, and manifest replacement.
+   descriptor opening, staging, promotion, and manifest replacement. Every
+   destination descriptor is registered for cleanup before its first conflict
+   check, including leaves created after batch preflight.
 4. Inspect the PNG and adjacent `.png.json` under
    `.pixsembly/assets/prepared/<screen-id>/`. Prepared paths are immutable.
 

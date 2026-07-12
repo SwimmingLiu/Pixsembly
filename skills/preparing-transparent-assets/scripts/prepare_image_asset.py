@@ -449,6 +449,7 @@ def preopen_destinations(jobs: list[dict[str, Any]]) -> list[int]:
         for job in jobs:
             job["output"].parent.mkdir(parents=True, exist_ok=True)
             descriptor = os.open(job["output"].parent, flags)
+            descriptors.append(descriptor)
             for name in (job["output"].name, job["output"].name + ".json"):
                 try:
                     os.stat(name, dir_fd=descriptor, follow_symlinks=False)
@@ -457,7 +458,6 @@ def preopen_destinations(jobs: list[dict[str, Any]]) -> list[int]:
                 else:
                     raise PreparationError(f"prepared artifact already exists for {job['asset_id']}")
             job["destination_fd"] = descriptor
-            descriptors.append(descriptor)
         return descriptors
     except Exception:
         for descriptor in descriptors:
