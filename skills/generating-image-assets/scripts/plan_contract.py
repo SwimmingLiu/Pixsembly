@@ -26,6 +26,10 @@ BBOX_KEYS = {"x", "y", "width", "height", "purpose"}
 BACKGROUND_CONTRACT_KEYS = {"schema_version", "screen_id", "asset_id", "mode", "selected_color",
     "threshold_delta_e", "feather_delta_e", "edge_contract", "padding", "despill", "material_risks",
     "candidates", "reference_crop", "reference_checksum", "prompt_path", "prompt_checksum"}
+PALETTE = {"#00ff00", "#ff00ff", "#00ffff", "#0000ff", "#ff0000", "#ffff00"}
+CANDIDATE_KEYS = {"color", "minimum_delta_e", "edge_minimum_delta_e", "conflict_ratio",
+    "minimum_required_delta_e", "dominant_minimum_delta_e", "protected_minimum_delta_e",
+    "score", "decision", "reason"}
 
 
 class AssetPromptError(RuntimeError):
@@ -40,17 +44,47 @@ def validate_background_contract(value: Any, *, screen_id: str, asset_id: str) -
         raise AssetPromptError("background contract has unsupported version or mode")
     if value.get("screen_id") != screen_id or value.get("asset_id") != asset_id:
         raise AssetPromptError("background contract identity mismatch")
-    if not re.fullmatch(r"#[0-9a-f]{6}", str(value.get("selected_color", ""))):
+    if value.get("selected_color") not in PALETTE:
         raise AssetPromptError("background contract selected_color is malformed")
     for field in ("threshold_delta_e", "feather_delta_e"):
-        if not isinstance(value.get(field), (int, float)) or isinstance(value[field], bool) or value[field] <= 0:
+        if not isinstance(value.get(field), (int, float)) or isinstance(value[field], bool) or not 0 <= value[field] <= 200:
             raise AssetPromptError(f"background contract {field} is malformed")
-    if not isinstance(value.get("edge_contract"), int) or isinstance(value["edge_contract"], bool) or value["edge_contract"] < 1:
+    if value["threshold_delta_e"] <= 0:
+        raise AssetPromptError("background contract threshold_delta_e is malformed")
+    if not isinstance(value.get("edge_contract"), int) or isinstance(value["edge_contract"], bool) or not 0 <= value["edge_contract"] <= 64:
         raise AssetPromptError("background contract edge_contract is malformed")
-    if not isinstance(value.get("padding"), int) or isinstance(value["padding"], bool) or value["padding"] < 0:
+    if not isinstance(value.get("padding"), int) or isinstance(value["padding"], bool) or not 0 <= value["padding"] <= 4096:
         raise AssetPromptError("background contract padding is malformed")
     if not isinstance(value.get("despill"), bool) or not isinstance(value.get("material_risks"), list) or not isinstance(value.get("candidates"), list):
         raise AssetPromptError("background contract collections are malformed")
+    risks = value["material_risks"]
+    if any(not isinstance(risk, str) or not risk.strip() for risk in risks) or len(set(risks)) != len(risks):
+        raise AssetPromptError("background contract material_risks are malformed")
+    candidates = value["candidates"]
+    if len(candidates) != 6 or any(not isinstance(item, dict) or set(item) != CANDIDATE_KEYS for item in candidates):
+        raise AssetPromptError("background contract candidates are malformed")
+    if {item.get("color") for item in candidates} != PALETTE:
+        raise AssetPromptError("background contract candidates must contain the exact palette")
+    selected = []
+    for item in candidates:
+        for field in ("minimum_delta_e", "edge_minimum_delta_e", "minimum_required_delta_e",
+                      "dominant_minimum_delta_e", "protected_minimum_delta_e"):
+            number = item.get(field)
+            if not isinstance(number, (int, float)) or isinstance(number, bool) or not 0 <= number <= 200:
+                raise AssetPromptError("background contract candidate evidence is malformed")
+        ratio, score = item.get("conflict_ratio"), item.get("score")
+        if (not isinstance(ratio, (int, float)) or isinstance(ratio, bool) or not 0 <= ratio <= 1
+                or not isinstance(score, (int, float)) or isinstance(score, bool)):
+            raise AssetPromptError("background contract candidate evidence is malformed")
+        if item.get("decision") not in {"selected", "rejected"} or not isinstance(item.get("reason"), str) or not item["reason"].strip():
+            raise AssetPromptError("background contract candidate decision is malformed")
+        if item["decision"] == "selected": selected.append(item["color"])
+    if selected != [value["selected_color"]]:
+        raise AssetPromptError("background contract selected candidate mismatch")
+    expected_reference = f"assets/refs/{screen_id}/{asset_id}-crop.png"
+    expected_prompt = f"assets/prompts/{screen_id}/{asset_id}.md"
+    if value.get("reference_crop") != expected_reference or value.get("prompt_path") != expected_prompt:
+        raise AssetPromptError("background contract paths are malformed")
     for field in ("reference_checksum", "prompt_checksum"):
         if not isinstance(value.get(field), str) or not CHECKSUM.fullmatch(value[field]):
             raise AssetPromptError(f"background contract {field} is malformed")

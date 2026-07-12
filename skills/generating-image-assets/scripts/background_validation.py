@@ -66,10 +66,24 @@ def validate_raw_background(image: Image.Image, contract: dict[str, Any]) -> dic
             if 0 <= nx < width and 0 <= ny < height and adjacent in qualifying and adjacent not in connected:
                 connected.add(adjacent); pending.append(adjacent)
     islands = qualifying - connected
+    foreground = set(range(width * height)) - connected
+    largest_component = 0
+    unseen = set(foreground)
+    while unseen:
+        seed = unseen.pop(); component = {seed}; queue = deque([seed])
+        while queue:
+            index = queue.popleft(); x, y = index % width, index // width
+            for nx, ny in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+                adjacent = ny * width + nx
+                if 0 <= nx < width and 0 <= ny < height and adjacent in unseen:
+                    unseen.remove(adjacent); component.add(adjacent); queue.append(adjacent)
+        largest_component = max(largest_component, len(component))
     measurements.update({"connected_background_ratio": round(len(connected) / (width * height), 6),
-                         "disconnected_key_pixels": len(islands)})
+                         "disconnected_key_pixels": len(islands), "foreground_pixels": len(foreground),
+                         "largest_foreground_component": largest_component})
     if islands:
         return {"status": "failed", "failure_code": "subject_color_conflict", "measurements": measurements}
-    if len(connected) == width * height:
+    minimum_foreground = max(16, math.ceil(width * height * 0.005))
+    if len(foreground) < minimum_foreground or largest_component < minimum_foreground:
         return {"status": "failed", "failure_code": "ambiguous_boundary", "measurements": measurements}
     return {"status": "passed", "failure_code": None, "measurements": measurements}

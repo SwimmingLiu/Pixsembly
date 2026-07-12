@@ -69,3 +69,55 @@ Completed with no errors.
 
 - Disconnected key-color islands are deliberately classified as `subject_color_conflict`. Explicit safe-hole handling belongs to Task 3 and must not weaken this raw-validation gate implicitly.
 - The local consumer validates the fields used by generation and the exact top-level Task 1 shape. Task 4 may centralize additional orchestration-level schema parity without introducing sibling imports.
+
+## Review remediation (2026-07-13)
+
+### RED evidence
+
+Focused command covering the five review findings:
+
+```text
+rtk python3 -m unittest tests.test_asset_pipeline.AssetGenerationTests.test_consumer_rejects_malformed_task1_contract_evidence tests.test_asset_pipeline.AssetGenerationTests.test_duplicate_prompt_or_contract_records_stop_before_provider tests.test_asset_pipeline.AssetGenerationTests.test_nearly_all_key_color_with_one_speck_is_ambiguous tests.test_asset_pipeline.AssetGenerationTests.test_provider_uses_checksum_verified_snapshots_after_source_swap tests.test_asset_pipeline.AssetGenerationTests.test_attempt_accounting_is_persisted_before_each_call_and_attributed -v
+```
+
+Observed before remediation:
+
+```text
+Ran 5 tests in 0.112s
+FAILED (failures=12)
+```
+
+Failures proved that malformed candidate evidence and duplicate records reached the provider, a one-pixel subject passed validation, mutable crop bytes reached the provider after replacement, and both attempts were observed durably as attempt zero.
+
+### GREEN evidence
+
+Focused generation suite after remediation:
+
+```text
+rtk python3 -m unittest tests.test_asset_pipeline.AssetGenerationTests -v
+Ran 26 tests
+OK
+```
+
+Covering suite command:
+
+```text
+rtk python3 -m unittest tests.test_asset_pipeline tests.test_image_providers tests.test_end_to_end tests.test_contracts tests.test_skill_layout -v
+```
+
+The first covering run found one executable-bit integration failure for the new CLI script; `background_validation.py` was corrected to executable and the covering suite was rerun for final evidence.
+
+Final observed result:
+
+```text
+Ran 130 tests in 4.914s
+OK
+```
+
+### Review fixes
+
+- Duplicated the complete Task 1 closed-contract semantics locally: exact palette and candidate evidence fields, unique complete palette, one selected candidate matching `selected_color`, typed unique risks, identity-bound paths, checksum forms, decisions, and numeric bounds.
+- Replaced consumer pathname reads with component-wise `openat`/`O_NOFOLLOW` regular-file reads. Prompt and crop bytes are checksum-verified during preflight and copied into the same-filesystem transaction before provider invocation, so later leaf replacement or ancestor/symlink swaps cannot change provider inputs.
+- Added a minimum foreground area and connected-component criterion; nearly-all-key images with a speck fail `ambiguous_boundary`.
+- Persisted the current per-asset attempt count before every provider call, retained correct failing-asset attribution, and made interrupted pending records resumable without duplication.
+- Rejects duplicate prompt and background-contract records rather than choosing the last record.

@@ -12,6 +12,7 @@ import shutil
 import sys
 import tempfile
 import io
+import stat
 from pathlib import Path
 from typing import Any
 from PIL import Image
@@ -43,6 +44,43 @@ class GenerationError(RuntimeError):
 
 def checksum(path: Path) -> str:
     return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def checksum_bytes(content: bytes) -> str:
+    return "sha256:" + hashlib.sha256(content).hexdigest()
+
+
+def nofollow_read(root: Path, relative: str) -> bytes:
+    """Read a confined regular file without following any path component."""
+    parts = Path(relative).parts
+    if not parts or Path(relative).is_absolute() or ".." in parts:
+        raise GenerationError("unsafe artifact path")
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
+    file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    descriptors: list[int] = []
+    try:
+        current = os.open(root, directory_flags); descriptors.append(current)
+        for component in parts[:-1]:
+            current = os.open(component, directory_flags, dir_fd=current); descriptors.append(current)
+        descriptor = os.open(parts[-1], file_flags, dir_fd=current); descriptors.append(descriptor)
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise GenerationError("artifact must be a regular file")
+        chunks = []
+        while True:
+            chunk = os.read(descriptor, 1024 * 1024)
+            if not chunk: return b"".join(chunks)
+            chunks.append(chunk)
+    except OSError as exc:
+        raise GenerationError("unable to safely read required artifact") from exc
+    finally:
+        for descriptor in reversed(descriptors): os.close(descriptor)
+
+
+def read_object_bytes(content: bytes, name: str) -> dict[str, Any]:
+    try: value = json.loads(content.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc: raise GenerationError(f"unable to read required JSON: {name}") from exc
+    if not isinstance(value, dict): raise GenerationError(f"expected JSON object: {name}")
+    return value
 
 
 def read_object(path: Path) -> dict[str, Any]:
@@ -123,9 +161,12 @@ def requests_for(root: Path, plan: dict[str, Any], manifest: dict[str, Any]) -> 
             raise GenerationError("malformed manifest output checksum")
         if item.get("kind") == "asset_prompt" and item.get("status") == "completed":
             key = (str(item.get("screen_id", "dashboard")), str(item.get("asset_id", "")))
+            if key in prompt_records: raise GenerationError("duplicate asset prompt record")
             prompt_records[key] = item
         if item.get("kind") == "background_contract" and item.get("status") == "completed":
-            contract_records[(str(item.get("screen_id", "")), str(item.get("asset_id", "")))] = item
+            key = (str(item.get("screen_id", "")), str(item.get("asset_id", "")))
+            if key in contract_records: raise GenerationError("duplicate background contract record")
+            contract_records[key] = item
     result = []
     missing = set(missing_asset_ids(root, plan, manifest))
     seen: set[tuple[str, str]] = set()
@@ -162,24 +203,25 @@ def requests_for(root: Path, plan: dict[str, Any], manifest: dict[str, Any]) -> 
                 raise GenerationError("prompt contract is malformed")
             prompt_path = confined(root, record["path"], ("assets", "prompts", screen_id))
             reference_path = confined(root, asset.get("reference_crop"), ("assets", "refs", screen_id))
-            if not prompt_path.is_file() or checksum(prompt_path) != record["checksum"]:
+            prompt_bytes = nofollow_read(root, ".pixsembly/" + record["path"])
+            reference_bytes = nofollow_read(root, ".pixsembly/" + asset["reference_crop"])
+            if checksum_bytes(prompt_bytes) != record["checksum"]:
                 raise GenerationError(f"prompt checksum mismatch for {asset_id}")
-            if not reference_path.is_file():
-                raise GenerationError(f"reference crop missing for {asset_id}")
             contract_record = contract_records.get(key)
             expected_contract = f"assets/background-contracts/{screen_id}/{asset_id}.json"
             if (contract_record is None or contract_record.get("path") != expected_contract
                     or not SHA.fullmatch(str(contract_record.get("checksum", "")))):
                 raise GenerationError(f"approved background contract missing for {asset_id}")
             contract_path = confined(root, expected_contract, ("assets", "background-contracts", screen_id))
-            if not contract_path.is_file() or checksum(contract_path) != contract_record["checksum"]:
+            contract_bytes = nofollow_read(root, ".pixsembly/" + expected_contract)
+            if checksum_bytes(contract_bytes) != contract_record["checksum"]:
                 raise GenerationError(f"background contract checksum mismatch for {asset_id}")
-            contract = read_object(contract_path)
+            contract = read_object_bytes(contract_bytes, contract_path.name)
             try: _PLAN_CONTRACT.validate_background_contract(contract, screen_id=screen_id, asset_id=asset_id)
             except _PLAN_CONTRACT.AssetPromptError as exc: raise GenerationError(str(exc)) from None
             if (contract["prompt_path"] != record["path"] or contract["prompt_checksum"] != record["checksum"]
                     or contract["reference_crop"] != asset["reference_crop"]
-                    or contract["reference_checksum"] != checksum(reference_path)):
+                    or contract["reference_checksum"] != checksum_bytes(reference_bytes)):
                 raise GenerationError(f"background contract checksum binding mismatch for {asset_id}")
             output_rel = f"assets/raw/{screen_id}/{asset_id}.png"
             output = confined(root, output_rel, ("assets", "raw", screen_id))
@@ -188,7 +230,8 @@ def requests_for(root: Path, plan: dict[str, Any], manifest: dict[str, Any]) -> 
                 raise GenerationError(f"raw artifact already exists for {asset_id}")
             result.append({"screen_id": screen_id, "asset_id": asset_id, "prompt_path": prompt_path,
                            "prompt_checksum": record["checksum"], "reference_path": reference_path,
-                           "reference_checksum": checksum(reference_path), "contract": contract,
+                           "prompt_bytes": prompt_bytes, "reference_bytes": reference_bytes,
+                           "reference_checksum": checksum_bytes(reference_bytes), "contract": contract,
                            "contract_path": contract_path, "contract_checksum": contract_record["checksum"],
                            "output": output, "output_rel": output_rel})
     return result
@@ -229,8 +272,9 @@ def run(args: argparse.Namespace) -> int:
     root = Path(args.project_root).expanduser().resolve()
     asset_root = root / ".pixsembly/assets"
     manifest_path = asset_root / "manifest.json"
-    manifest = read_object(manifest_path); validate_manifest(manifest)
-    jobs = requests_for(root, read_object(asset_root / "assets-plan.json"), manifest)
+    manifest = read_object_bytes(nofollow_read(root, ".pixsembly/assets/manifest.json"), "manifest.json"); validate_manifest(manifest)
+    plan = read_object_bytes(nofollow_read(root, ".pixsembly/assets/assets-plan.json"), "assets-plan.json")
+    jobs = requests_for(root, plan, manifest)
     if args.dry_run:
         print(json.dumps({"dry_run": True, "requests": [{"screen_id": j["screen_id"], "asset_id": j["asset_id"],
               "prompt": str(j["prompt_path"]), "reference_crop": str(j["reference_path"]), "output": str(j["output"])} for j in jobs]}, indent=2))
@@ -241,15 +285,22 @@ def run(args: argparse.Namespace) -> int:
     staged = []
     try:
         for job in jobs:
+            snapshot_dir = txn / f"inputs--{job['screen_id']}--{job['asset_id']}"; snapshot_dir.mkdir()
+            prompt_snapshot = snapshot_dir / job["prompt_path"].name; prompt_snapshot.write_bytes(job["prompt_bytes"])
+            reference_snapshot = snapshot_dir / job["reference_path"].name; reference_snapshot.write_bytes(job["reference_bytes"])
+            job["prompt_snapshot"] = prompt_snapshot; job["reference_snapshot"] = reference_snapshot
+            manifest["outputs"] = [item for item in manifest["outputs"] if not (item.get("kind") == "asset_raw" and item.get("screen_id") == job["screen_id"] and item.get("asset_id") == job["asset_id"] and item.get("status") != "completed")]
             manifest["outputs"].append({"kind": "asset_raw", "status": "pending", "state": "generating",
                 "screen_id": job["screen_id"], "asset_id": job["asset_id"], "path": job["output_rel"], "attempts": 0})
             atomic_manifest(manifest_path, manifest)
             last_error = None
             for attempt in range(1, args.max_attempts + 1):
                 job["attempts"] = attempt
+                next(item for item in manifest["outputs"] if item.get("kind") == "asset_raw" and item.get("status") == "pending" and item.get("screen_id") == job["screen_id"] and item.get("asset_id") == job["asset_id"])["attempts"] = attempt
+                atomic_manifest(manifest_path, manifest)
                 try:
-                    image, mime, provider, model = generate_raw(prompt=job["prompt_path"].read_text(encoding="utf-8").strip(),
-                        reference_path=job["reference_path"], model=args.model, provider=args.provider,
+                    image, mime, provider, model = generate_raw(prompt=job["prompt_bytes"].decode("utf-8").strip(),
+                        reference_path=job["reference_snapshot"], model=args.model, provider=args.provider,
                         api_key=args.api_key, base_url=args.base_url)
                     break
                 except Exception:
@@ -303,8 +354,8 @@ def run(args: argparse.Namespace) -> int:
     except Exception as exc:
         text = str(exc)
         asset_id = text.split(":", 1)[0] if ":" in text else "batch"
-        manifest = original_manifest
-        actual_attempts = max((job.get("attempts", 0) for job in jobs), default=0)
+        current_job = next((job for job in jobs if job.get("attempts") and job["asset_id"] == asset_id), None)
+        actual_attempts = current_job.get("attempts", 0) if current_job else max((job.get("attempts", 0) for job in jobs), default=0)
         manifest["errors"].append({"stage": "generation", "asset_id": asset_id, "state": "failed",
                                    "attempts": actual_attempts, "failure_code": next((job.get("failure_code") for job in jobs if job.get("failure_code")), "generation_failed"),
                                    "message": "asset generation failed (details redacted)"})
