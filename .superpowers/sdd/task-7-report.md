@@ -69,3 +69,12 @@ create-if-absent against preopened directory descriptors, preventing a late leaf
 race from overwriting user data. Added a dedicated final-manifest commit hook and
 proved rollback plus redacted failure persistence. Fresh verification: 13 focused
 tests and 163 full-suite tests passed; diff check passed.
+
+## Descriptor-only rollback audit
+
+Promoted leaves are now tracked exclusively as `(destination_fd, leaf_name)` and
+rollback uses `os.unlink(..., dir_fd=fd)`. A combined directory swap plus final
+manifest failure proves raw and metadata are removed from the originally opened
+inode while an external same-name sentinel remains untouched. Failure metadata
+now reports observed provider attempts (one in the regression), not configured
+maximum attempts. Fresh verification: 14 focused and 164 full tests passed.

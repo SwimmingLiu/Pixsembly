@@ -583,6 +583,25 @@ class AssetGenerationTests(unittest.TestCase):
             hook.assert_called_once(); self.assertEqual(list((root / ".pixsembly/assets/raw").rglob("*.png")), [])
             self.assertIn('"state": "failed"', manifest.read_text()); self.assertNotIn("SECRET", manifest.read_text())
 
+    def test_swap_then_final_commit_failure_rolls_back_open_inode_only(self):
+        with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside_tmp:
+            root = Path(tmp); manifest = self.write_workspace(root); outside = Path(outside_tmp)
+            sentinel = outside / "dashboard/glass-orb.png"; sentinel.parent.mkdir(); sentinel.write_bytes(b"outside")
+            swapped = False
+            def fake(**kwargs):
+                nonlocal swapped
+                if not swapped:
+                    raw = root / ".pixsembly/assets/raw"; raw.rename(raw.with_name("raw-opened"))
+                    raw.symlink_to(outside, target_is_directory=True); swapped = True
+                return b"png", "image/png", "p", "m"
+            with mock.patch.object(self.generator, "generate_raw", side_effect=fake), \
+                 mock.patch.object(self.generator, "commit_final_manifest", side_effect=OSError("fail")):
+                self.assertEqual(self.generator.cli_main(["generate-assets", "--project-root", str(root), "--max-attempts", "3"]), 1)
+            self.assertEqual(sentinel.read_bytes(), b"outside")
+            self.assertEqual(list((root / ".pixsembly/assets/raw-opened").rglob("*.png")), [])
+            failure = json.loads(manifest.read_text())["errors"][-1]
+            self.assertEqual(failure["attempts"], 1)
+
 
 class AssetPromptTestsContinued(unittest.TestCase):
     setUpClass = classmethod(AssetPromptTests.setUpClass.__func__)

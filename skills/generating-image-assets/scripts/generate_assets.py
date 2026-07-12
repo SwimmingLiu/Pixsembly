@@ -197,6 +197,7 @@ def run(args: argparse.Namespace) -> int:
             atomic_manifest(manifest_path, manifest)
             last_error = None
             for attempt in range(1, args.max_attempts + 1):
+                job["attempts"] = attempt
                 try:
                     image, mime, provider, model = generate_raw(prompt=job["prompt_path"].read_text(encoding="utf-8").strip(),
                         reference_path=job["reference_path"], model=args.model, provider=args.provider,
@@ -214,24 +215,25 @@ def run(args: argparse.Namespace) -> int:
                 "output_path": job["output_rel"], "output_checksum": checksum(staged_image)}
             staged_meta = staged_image.with_suffix(".png.json"); staged_meta.write_text(json.dumps(metadata_value, indent=2) + "\n")
             staged.append((job, staged_image, staged_meta, metadata_value))
-        promoted: list[Path] = []
+        promoted: list[tuple[int, str]] = []
         old_manifest = manifest_path.read_bytes()
         try:
             for job, image, meta, value in staged:
-                os.link(image, job["output"].name, dst_dir_fd=job["destination_fd"]); promoted.append(job["output"])
+                os.link(image, job["output"].name, dst_dir_fd=job["destination_fd"]); promoted.append((job["destination_fd"], job["output"].name))
                 destination_meta = job["output"].with_suffix(".png.json")
                 try: os.link(meta, destination_meta.name, dst_dir_fd=job["destination_fd"])
                 except Exception:
                     os.unlink(job["output"].name, dir_fd=job["destination_fd"]); promoted.pop(); raise
-                promoted.append(destination_meta)
+                promoted.append((job["destination_fd"], destination_meta.name))
                 manifest["outputs"] = [item for item in manifest["outputs"] if not (item.get("kind") == "asset_raw" and item.get("asset_id") == job["asset_id"])]
                 manifest["outputs"].append({"kind": "asset_raw", "status": "completed", "state": "generated_raw",
                     "screen_id": job["screen_id"], "asset_id": job["asset_id"], "path": job["output_rel"], "checksum": value["output_checksum"],
                     "provider": value["provider"], "model": value["model"], "attempts": value["attempts"]})
             commit_final_manifest(manifest_path, manifest)
         except Exception:
-            for path in reversed(promoted):
-                path.unlink(missing_ok=True)
+            for fd, name in reversed(promoted):
+                try: os.unlink(name, dir_fd=fd)
+                except FileNotFoundError: pass
             manifest_path.write_bytes(old_manifest)
             raise
         return 0
@@ -239,8 +241,9 @@ def run(args: argparse.Namespace) -> int:
         text = str(exc)
         asset_id = text.split(":", 1)[0] if ":" in text else "batch"
         manifest = original_manifest
+        actual_attempts = max((job.get("attempts", 0) for job in jobs), default=0)
         manifest["errors"].append({"stage": "generation", "asset_id": asset_id, "state": "failed",
-                                   "attempts": args.max_attempts, "message": "provider request failed (details redacted)"})
+                                   "attempts": actual_attempts, "message": "provider request failed (details redacted)"})
         try:
             atomic_manifest(manifest_path, manifest)
         except Exception:
