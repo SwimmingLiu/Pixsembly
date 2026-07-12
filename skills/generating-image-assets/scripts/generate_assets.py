@@ -172,7 +172,7 @@ def reconcile_failure_candidates(root: Path, assets_fd: int, manifest_path: Path
             raise GenerationError(f"{job['asset_id']}: failure reconciliation mismatch")
         authority=[item for item in manifest["outputs"] if isinstance(item,dict) and item.get("kind")=="raw_generation_failure" and item.get("status")=="completed" and item.get("path")==candidate]
         if authority: continue
-        if any(item.get("kind")=="background_retry_authorization" and item.get("asset_id")==job["asset_id"] for item in manifest["outputs"]): retry_state(manifest,job)
+        if any(item.get("kind")=="background_retry_authorization" and item.get("asset_id")==job["asset_id"] for item in manifest["outputs"]): retry_state(manifest,job,require_spend=False)
         try: content=nofollow_read(root,".pixsembly/"+candidate)
         except Exception as exc: raise GenerationError(f"{job['asset_id']}: failure reconciliation mismatch") from exc
         failure=read_object_bytes(content,"raw generation failure"); validate_failure_artifact(failure,job,{"prior_attempt_count":attempt})
@@ -220,7 +220,7 @@ def validate_manifest(value: dict[str, Any]) -> None:
         raise GenerationError("asset manifest has malformed records")
 
 
-def retry_state(manifest: dict[str, Any], job: dict[str, Any]) -> tuple[int, dict[str, Any] | None]:
+def retry_state(manifest: dict[str, Any], job: dict[str, Any], *, require_spend: bool=True) -> tuple[int, dict[str, Any] | None]:
     raw = [item for item in manifest["outputs"] if isinstance(item, dict) and item.get("kind") == "asset_raw"
            and item.get("screen_id") == job["screen_id"] and item.get("asset_id") == job["asset_id"]]
     prior = max((item.get("attempts", 0) for item in raw if isinstance(item.get("attempts"), int) and not isinstance(item.get("attempts"), bool)), default=0)
@@ -230,7 +230,8 @@ def retry_state(manifest: dict[str, Any], job: dict[str, Any]) -> tuple[int, dic
     if prior == 0: return 0, None
     if not records: raise GenerationError(f"{job['asset_id']}: fresh retry authorization required")
     record = records[0]
-    try: _PLAN_CONTRACT.validate_retry_authorization(record,screen_id=job["screen_id"],asset_id=job["asset_id"],mode=manifest["mode"],prior_attempt_count=prior,contract_checksum=job["contract_checksum"],contract_revision=job["contract"]["revision"],selected_color=job["contract"]["selected_color"])
+    validator=_PLAN_CONTRACT.validate_retry_authorization if require_spend else _PLAN_CONTRACT.validate_retry_authorization_history
+    try: validator(record,screen_id=job["screen_id"],asset_id=job["asset_id"],mode=manifest["mode"],prior_attempt_count=prior,contract_checksum=job["contract_checksum"],contract_revision=job["contract"]["revision"],selected_color=job["contract"]["selected_color"])
     except _PLAN_CONTRACT.AssetPromptError as exc: raise GenerationError(f"{job['asset_id']}: {exc}") from None
     evidence=[item for item in manifest["outputs"] if isinstance(item,dict) and item.get("kind")=="raw_generation_failure" and item.get("screen_id")==job["screen_id"] and item.get("asset_id")==job["asset_id"] and (item.get("path")==record["failure_path"] or item.get("checksum")==record["failure_checksum"])]
     if len(evidence)!=1 or evidence[0].get("status")!="completed" or evidence[0].get("path")!=record["failure_path"] or evidence[0].get("checksum")!=record["failure_checksum"]:

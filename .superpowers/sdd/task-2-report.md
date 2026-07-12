@@ -239,3 +239,13 @@ rtk python3 -m unittest tests.test_asset_pipeline tests.test_image_providers tes
 Ran 149 tests in 6.284s
 OK
 ```
+
+## Exhausted authorization reconciliation (2026-07-13)
+
+Retry authorization validation is split into historical binding validity and spend eligibility. Historical validation permits `consumed_count == additional_attempt_budget` only to explain and reconcile an already-spent pending attempt; normal generation additionally requires remaining budget. A regression proves an r2 validation failure whose authority commit fails is reconciled on the next invocation with zero provider calls even though its budget-one authorization is exhausted, and the following invocation remains blocked from further provider work.
+
+```text
+rtk python3 -m unittest tests.test_asset_pipeline tests.test_image_providers tests.test_end_to_end tests.test_contracts tests.test_skill_layout
+Ran 150 tests in 5.070s
+OK
+```

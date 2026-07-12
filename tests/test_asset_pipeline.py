@@ -814,6 +814,20 @@ class AssetGenerationTests(unittest.TestCase):
                 with mock.patch.object(self.generator,"generate_raw") as call: self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),1)
                 call.assert_not_called()
 
+    def test_exhausted_retry_authorization_can_reconcile_but_cannot_spend_again(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); manifest=self.write_workspace(root); plan_path=root/".pixsembly/assets/assets-plan.json"; plan=json.loads(plan_path.read_text()); plan["screens"][0]["assets"][1]["status"]="rejected"; plan_path.write_text(json.dumps(plan)); value=json.loads(manifest.read_text()); value["outputs"]=[r for r in value["outputs"] if r.get("asset_id")!="hero-backdrop"]; value["outputs"].append({"kind":"asset_raw","status":"pending","state":"generating","screen_id":"dashboard","asset_id":"glass-orb","path":"assets/raw/dashboard/glass-orb.png","attempts":1}); manifest.write_text(json.dumps(value)); self.authorize_retry(manifest,budget=1)
+            real_atomic=self.generator.atomic_manifest
+            def fail_second_failure(path,value):
+                if sum(1 for r in value.get("outputs",[]) if isinstance(r,dict) and r.get("kind")=="raw_generation_failure")>1: raise OSError("r2 authority commit failed")
+                return real_atomic(path,value)
+            with mock.patch.object(self.generator,"generate_raw",return_value=(self.png_bytes("#ff00ff"),"image/png","p","m")) as first, mock.patch.object(self.generator,"atomic_manifest",side_effect=fail_second_failure): self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),1)
+            self.assertEqual(first.call_count,1); auth=next(r for r in json.loads(manifest.read_text())["outputs"] if r.get("kind")=="background_retry_authorization"); self.assertEqual(auth["consumed_count"],1)
+            with mock.patch.object(self.generator,"generate_raw") as recovery: self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),1)
+            recovery.assert_not_called(); failures=[r for r in json.loads(manifest.read_text())["outputs"] if r.get("kind")=="raw_generation_failure"]; self.assertEqual(len(failures),2)
+            with mock.patch.object(self.generator,"generate_raw") as exhausted: self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),1)
+            exhausted.assert_not_called()
+
     def test_generation_lock_rejects_non_regular_entries(self):
         for kind in ("fifo","directory"):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:

@@ -41,9 +41,9 @@ class AssetPromptError(RuntimeError):
     pass
 
 
-def validate_retry_authorization(value: Any, *, screen_id: str, asset_id: str, mode: str,
-                                 prior_attempt_count: int, contract_checksum: str,
-                                 contract_revision: int, selected_color: str) -> dict[str, Any]:
+def validate_retry_authorization_history(value: Any, *, screen_id: str, asset_id: str, mode: str,
+                                         prior_attempt_count: int, contract_checksum: str,
+                                         contract_revision: int, selected_color: str) -> dict[str, Any]:
     actor = "user" if mode == "interactive" else "automation"
     integers = ("prior_attempt_count", "prior_contract_revision", "next_contract_revision", "additional_attempt_budget", "consumed_count")
     if (not isinstance(value, dict) or set(value) != RETRY_AUTHORIZATION_KEYS
@@ -62,7 +62,14 @@ def validate_retry_authorization(value: Any, *, screen_id: str, asset_id: str, m
             or value.get("next_contract_path") != f"assets/background-contracts/{screen_id}/{asset_id}.r{value['next_contract_revision']}.json"
             or not isinstance(value.get("next_contract_checksum"), str) or not CHECKSUM.fullmatch(value["next_contract_checksum"])
             or value["additional_attempt_budget"] < 1
-            or not 0 <= value["consumed_count"] < value["additional_attempt_budget"]):
+            or not 0 <= value["consumed_count"] <= value["additional_attempt_budget"]):
+        raise AssetPromptError("retry authorization is stale, malformed, or exhausted")
+    return value
+
+
+def validate_retry_authorization(value: Any, **bindings: Any) -> dict[str, Any]:
+    value=validate_retry_authorization_history(value,**bindings)
+    if value["consumed_count"] >= value["additional_attempt_budget"]:
         raise AssetPromptError("retry authorization is stale, malformed, or exhausted")
     return value
 

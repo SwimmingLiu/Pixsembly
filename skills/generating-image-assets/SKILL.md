@@ -62,3 +62,5 @@ Retry authority is a completed manifest output with the exact fields `kind`
 must differ from the failed contract. The actor is `user` in
 interactive mode and `automation` in automatic mode. Consumption is persisted
 before every call; stale, exhausted, duplicated, or replayed authority stops.
+An exhausted authorization may validate only as historical evidence for reconciling
+the attempt it already consumed; it never grants another provider call.
