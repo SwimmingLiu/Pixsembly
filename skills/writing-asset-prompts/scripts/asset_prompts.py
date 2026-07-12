@@ -35,9 +35,6 @@ class AssetPromptError(RuntimeError):
     pass
 
 
-_PUBLICATION_DIR_FDS: dict[Path, int] = {}
-
-
 def _regular_bytes(path: Path) -> tuple[bytes, tuple[int, int]]:
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags)
@@ -101,7 +98,7 @@ def read_object(path: Path) -> dict[str, Any]:
 
 
 def atomic_write(path: Path, content: str, context: dict[str, Any]) -> None:
-    parent_fd = _PUBLICATION_DIR_FDS.get(path.parent)
+    parent_fd = context["dir_fds"].get(path.parent)
     if parent_fd is None:
         raise AssetPromptError("manifest parent was not securely opened")
     temporary = f".{path.name}.tmp"
@@ -123,19 +120,19 @@ def atomic_write(path: Path, content: str, context: dict[str, Any]) -> None:
         raise
 
 
-def promote_prompt(staged_name: str, destination: Path, transaction_fd: int) -> None:
-    parent_fd = _PUBLICATION_DIR_FDS.get(destination.parent)
+def promote_prompt(staged_name: str, destination: Path, transaction_fd: int, context: dict[str, Any]) -> None:
+    parent_fd = context["dir_fds"].get(destination.parent)
     if parent_fd is None:
         raise AssetPromptError("artifact parent was not securely opened")
     os.link(staged_name, destination.name, src_dir_fd=transaction_fd, dst_dir_fd=parent_fd, follow_symlinks=False)
 
 
-def promote_artifact(staged_name: str, destination: Path, transaction_fd: int) -> None:
-    promote_prompt(staged_name, destination, transaction_fd)
+def promote_artifact(staged_name: str, destination: Path, transaction_fd: int, context: dict[str, Any]) -> None:
+    promote_prompt(staged_name, destination, transaction_fd, context)
 
 
 def restore_bytes(path: Path, content: bytes, context: dict[str, Any]) -> None:
-    parent_fd = _PUBLICATION_DIR_FDS.get(path.parent)
+    parent_fd = context["dir_fds"].get(path.parent)
     if parent_fd is None or context.get("manifest_written_identity") is None:
         return
     current = os.stat(path.name, dir_fd=parent_fd, follow_symlinks=False)
@@ -157,7 +154,7 @@ def sha256_file(path: Path) -> str:
     return "sha256:" + hashlib.sha256(content).hexdigest()
 
 
-def _open_directory_chain(base_fd: int, base_path: Path, parts: tuple[str, ...]) -> int:
+def _open_directory_chain(base_fd: int, base_path: Path, parts: tuple[str, ...], context: dict[str, Any]) -> int:
     current = os.dup(base_fd)
     current_path = base_path
     try:
@@ -168,7 +165,7 @@ def _open_directory_chain(base_fd: int, base_path: Path, parts: tuple[str, ...])
                 pass
             next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0), dir_fd=current)
             os.close(current); current = next_fd; current_path /= part
-        _PUBLICATION_DIR_FDS[current_path] = current
+        context["dir_fds"][current_path] = current
         return current
     except Exception:
         os.close(current); raise
@@ -370,15 +367,14 @@ def render_prompt(asset: dict[str, Any], screen_id: str, template_dir: Path, key
     return template.format_map(values).rstrip() + "\n"
 
 
-def _write_prompts_open(root: Path, assets_dir: Path, assets_fd: int) -> list[dict[str, Any]]:
-    _PUBLICATION_DIR_FDS.clear()
-    _PUBLICATION_DIR_FDS[assets_dir] = os.dup(assets_fd)
+def _write_prompts_open(root: Path, assets_dir: Path, assets_fd: int, context: dict[str, Any]) -> list[dict[str, Any]]:
+    context["dir_fds"][assets_dir] = os.dup(assets_fd)
     plan_path = assets_dir / "assets-plan.json"
     plan_bytes, _ = _confined_regular_bytes(assets_fd, ("assets-plan.json",))
     plan = _object_from_bytes(plan_bytes, plan_path)
     manifest_path = assets_dir / "manifest.json"
     manifest_before, manifest_identity = _confined_regular_bytes(assets_fd, ("manifest.json",))
-    context: dict[str, Any] = {"expected_manifest_identity": manifest_identity, "manifest_written_identity": None}
+    context.update(expected_manifest_identity=manifest_identity, manifest_written_identity=None)
     manifest = _object_from_bytes(manifest_before, manifest_path)
     confirmed = validate_plan(plan, root)
     validate_manifest(manifest)
@@ -439,16 +435,18 @@ def _write_prompts_open(root: Path, assets_dir: Path, assets_fd: int) -> list[di
         if artifact_root.exists():
             preexisting_directories.update({artifact_root.resolve(), *(path.resolve() for path in artifact_root.rglob("*") if path.is_dir())})
     transaction_name = f".asset-prompts-txn-{secrets.token_hex(8)}"
-    os.mkdir(transaction_name, 0o700, dir_fd=assets_fd)
-    transaction_fd = os.open(transaction_name, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0), dir_fd=assets_fd)
+    transaction_created = False
+    transaction_fd: int | None = None
     staged: list[tuple[str, Path]] = []
     promoted: list[Path] = []
     try:
+        os.mkdir(transaction_name, 0o700, dir_fd=assets_fd); transaction_created = True
+        transaction_fd = os.open(transaction_name, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0), dir_fd=assets_fd)
         for destination, _, _, contract_destination, _ in rendered:
             for parent in (destination.parent, contract_destination.parent if contract_destination else None):
-                if parent is not None and parent not in _PUBLICATION_DIR_FDS:
+                if parent is not None and parent not in context["dir_fds"]:
                     relative_parts = parent.relative_to(assets_dir).parts
-                    _open_directory_chain(assets_fd, assets_dir, relative_parts)
+                    _open_directory_chain(assets_fd, assets_dir, relative_parts, context)
         stage_index = 0
         for destination, content, _, contract_destination, contract_content in rendered:
             for artifact, expected, suffix in ((destination, content, ".md"), (contract_destination, contract_content, ".json")):
@@ -462,11 +460,11 @@ def _write_prompts_open(root: Path, assets_dir: Path, assets_fd: int) -> list[di
                 staged.append((staged_name, artifact))
         for staged_name, destination in staged:
             promoted.append(destination)
-            promote_artifact(staged_name, destination, transaction_fd)
+            promote_artifact(staged_name, destination, transaction_fd, context)
         atomic_write(manifest_path, json.dumps(updated, ensure_ascii=False, indent=2) + "\n", context)
     except Exception:
         for staged_name, destination in reversed(staged):
-            parent_fd = _PUBLICATION_DIR_FDS.get(destination.parent)
+            parent_fd = context["dir_fds"].get(destination.parent)
             if parent_fd is None:
                 continue
             try:
@@ -478,12 +476,14 @@ def _write_prompts_open(root: Path, assets_dir: Path, assets_fd: int) -> list[di
         restore_bytes(manifest_path, manifest_before, context)
         raise
     finally:
-        for staged_name, _ in staged:
-            try: os.unlink(staged_name, dir_fd=transaction_fd)
+        if transaction_fd is not None:
+            for staged_name, _ in staged:
+                try: os.unlink(staged_name, dir_fd=transaction_fd)
+                except FileNotFoundError: pass
+            os.close(transaction_fd)
+        if transaction_created:
+            try: os.rmdir(transaction_name, dir_fd=assets_fd)
             except FileNotFoundError: pass
-        os.close(transaction_fd)
-        try: os.rmdir(transaction_name, dir_fd=assets_fd)
-        except FileNotFoundError: pass
         for artifact_root in artifact_roots:
             if not artifact_root.exists():
                 continue
@@ -495,29 +495,30 @@ def _write_prompts_open(root: Path, assets_dir: Path, assets_fd: int) -> list[di
                     directory.rmdir()
             if artifact_root.resolve() not in preexisting_directories and not any(artifact_root.iterdir()):
                 artifact_root.rmdir()
-        for fd in set(_PUBLICATION_DIR_FDS.values()):
+        for fd in set(context["dir_fds"].values()):
             try: os.close(fd)
             except OSError: pass
-        _PUBLICATION_DIR_FDS.clear()
+        context["dir_fds"].clear()
     return records
 
 
 def write_prompts(project_root: Path) -> list[dict[str, Any]]:
     root = Path(os.path.abspath(project_root.expanduser()))
     opened: list[int] = []
+    context: dict[str, Any] = {"dir_fds": {}}
     try:
         root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)); opened.append(root_fd)
         pixsembly_fd = os.open(".pixsembly", os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0), dir_fd=root_fd); opened.append(pixsembly_fd)
         assets_fd = os.open("assets", os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0), dir_fd=pixsembly_fd); opened.append(assets_fd)
-        return _write_prompts_open(root, root / ".pixsembly/assets", assets_fd)
+        return _write_prompts_open(root, root / ".pixsembly/assets", assets_fd, context)
     finally:
         for fd in reversed(opened):
             try: os.close(fd)
             except OSError: pass
-        for fd in set(_PUBLICATION_DIR_FDS.values()):
+        for fd in set(context["dir_fds"].values()):
             try: os.close(fd)
             except OSError: pass
-        _PUBLICATION_DIR_FDS.clear()
+        context["dir_fds"].clear()
 
 
 def build_parser() -> argparse.ArgumentParser:

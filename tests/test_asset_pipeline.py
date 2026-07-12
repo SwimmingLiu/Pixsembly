@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 import subprocess
+import threading
 from pathlib import Path
 from unittest import mock
 
@@ -414,13 +415,13 @@ class AssetPromptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); _, manifest_path = self.write_workspace(root); before = manifest_path.read_bytes()
             original = self.prompts.promote_artifact; raced = False
-            def race(staged, destination, transaction_fd):
+            def race(staged, destination, transaction_fd, context):
                 nonlocal raced
                 if not raced:
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     destination.write_text("owner\n")
                     raced = True
-                return original(staged, destination, transaction_fd)
+                return original(staged, destination, transaction_fd, context)
             with mock.patch.object(self.prompts, "promote_artifact", side_effect=race):
                 self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 1)
             self.assertEqual((root / ".pixsembly/assets/prompts/dashboard/glass-orb.md").read_text(), "owner\n")
@@ -449,7 +450,7 @@ class AssetPromptTests(unittest.TestCase):
             self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 1)
             after = len(list(Path("/dev/fd").iterdir()))
             self.assertEqual(after, before)
-            self.assertEqual(self.prompts._PUBLICATION_DIR_FDS, {})
+            self.assertFalse(hasattr(self.prompts, "_PUBLICATION_DIR_FDS"))
 
     def test_pixsembly_ancestor_swap_publishes_only_to_opened_inode(self):
         with tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
@@ -484,18 +485,45 @@ class AssetPromptTests(unittest.TestCase):
                 with failure:
                     self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 1)
                 self.assertEqual(len(list(Path("/dev/fd").iterdir())), before)
-                self.assertEqual(self.prompts._PUBLICATION_DIR_FDS, {})
+                self.assertFalse(hasattr(self.prompts, "_PUBLICATION_DIR_FDS"))
 
     def test_staging_directory_is_on_opened_assets_filesystem(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); self.write_workspace(root); observed = []
             original = self.prompts.promote_artifact
-            def inspect(staged_name, destination, transaction_fd):
+            def inspect(staged_name, destination, transaction_fd, context):
                 observed.append((os.fstat(transaction_fd).st_dev, os.stat(root / ".pixsembly/assets").st_dev))
-                return original(staged_name, destination, transaction_fd)
+                return original(staged_name, destination, transaction_fd, context)
             with mock.patch.object(self.prompts, "promote_artifact", side_effect=inspect):
                 self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 0)
             self.assertTrue(observed); self.assertTrue(all(left == right for left, right in observed))
+
+    def test_overlapping_workspaces_do_not_cross_close_publication_descriptors(self):
+        with tempfile.TemporaryDirectory() as one, tempfile.TemporaryDirectory() as two:
+            roots = [Path(one), Path(two)]; [self.write_workspace(root) for root in roots]
+            barrier = threading.Barrier(2); original = self.prompts.promote_artifact; results = []
+            def overlap(staged, destination, transaction_fd, context):
+                barrier.wait(timeout=5)
+                return original(staged, destination, transaction_fd, context)
+            def run(root): results.append(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]))
+            with mock.patch.object(self.prompts, "promote_artifact", side_effect=overlap):
+                threads = [threading.Thread(target=run, args=(root,)) for root in roots]
+                [thread.start() for thread in threads]; [thread.join() for thread in threads]
+            self.assertEqual(results, [0, 0])
+            self.assertTrue(all((root / ".pixsembly/assets/prompts/dashboard/glass-orb.md").exists() for root in roots))
+
+    def test_transaction_open_failure_removes_created_directory_without_fd_leak(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self.write_workspace(root); before = len(list(Path("/dev/fd").iterdir())); original = self.prompts.os.open
+            def fail_transaction(path, flags, *args, **kwargs):
+                if isinstance(path, str) and path.startswith(".asset-prompts-txn-"):
+                    raise OSError("transaction open")
+                return original(path, flags, *args, **kwargs)
+            with mock.patch.object(self.prompts.os, "open", side_effect=fail_transaction):
+                self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 1)
+            self.assertEqual(len(list(Path("/dev/fd").iterdir())), before)
+            self.assertEqual(list((root / ".pixsembly/assets").glob(".asset-prompts-txn-*")), [])
+            self.assertFalse((root / ".pixsembly/assets/prompts").exists())
 
     def test_real_draft_202012_validator_accepts_produced_and_rejects_negatives(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -523,12 +551,12 @@ class AssetPromptTests(unittest.TestCase):
             Image.open(ASSET_FIXTURES / "key-color-selection.png").save(crop)
             original = self.prompts.promote_artifact
             calls = 0
-            def fail_second(staged, destination, transaction_fd):
+            def fail_second(staged, destination, transaction_fd, context):
                 nonlocal calls
                 calls += 1
                 if calls == 2:
                     raise OSError("publication failed")
-                return original(staged, destination, transaction_fd)
+                return original(staged, destination, transaction_fd, context)
             with mock.patch.object(self.prompts, "promote_artifact", side_effect=fail_second):
                 self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 1)
             self.assertFalse((root / ".pixsembly/assets/prompts/dashboard/glass-orb.md").exists())
@@ -882,10 +910,10 @@ class AssetPromptTestsContinued(unittest.TestCase):
             original = self.prompts.promote_prompt
             calls = 0
 
-            def fail_second(staged, destination, transaction_fd):
+            def fail_second(staged, destination, transaction_fd, context):
                 nonlocal calls
                 calls += 1
-                result = original(staged, destination, transaction_fd)
+                result = original(staged, destination, transaction_fd, context)
                 if calls == 2:
                     raise OSError("injected later promotion failure")
                 return result

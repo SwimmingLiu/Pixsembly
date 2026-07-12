@@ -219,3 +219,26 @@ Final changes:
 - Staging uses a cryptographically unique directory created descriptor-relatively under the already-open `assets_fd`, opened with `O_DIRECTORY|O_NOFOLLOW`. Staged files use `O_CREAT|O_EXCL|O_NOFOLLOW`; promotion links from the transaction fd to destination fd, so source and destination are on the same opened filesystem and `EXDEV` is architecturally excluded. Cleanup unlinks and removes only through those descriptors.
 - Committed tests invoke the real `check-jsonschema` Draft 2020-12 validator without skips for a produced contract and duplicate/missing palette, arbitrary selected color, selected mismatch, extra field, and malformed evidence negatives.
 - Manifest expected/written inode identities now live only in a per-run context passed to atomic write and rollback helpers. `_EXPECTED_MANIFEST_IDENTITY` and `_MANIFEST_WRITTEN_IDENTITY` module globals were removed.
+
+## Final quality-fix cycle
+
+RED:
+
+```text
+rtk python3 -m unittest tests.test_asset_pipeline.AssetPromptTests.test_overlapping_workspaces_do_not_cross_close_publication_descriptors tests.test_asset_pipeline.AssetPromptTests.test_transaction_open_failure_removes_created_directory_without_fd_leak -v
+```
+
+Result: `Ran 2 tests`, both failed. Overlapping runs cross-cleared module-global directory descriptors, and mkdir-success/open-failure left the transaction directory behind.
+
+GREEN:
+
+```text
+rtk python3 -m unittest tests.test_asset_pipeline tests.test_contracts tests.test_skill_layout -v
+```
+
+```text
+Ran 97 tests in 1.644s
+OK
+```
+
+`_PUBLICATION_DIR_FDS` is removed. Every directory fd now belongs to an explicit per-run context passed through directory opening, atomic manifest replacement, artifact promotion, rollback, and cleanup. A barrier-controlled two-workspace overlap test proves neither run closes or uses the other's descriptors. Transaction creation now begins inside the protected try/finally, separately tracks mkdir success and directory-fd acquisition, and removes a partially created directory descriptor-relatively when the subsequent `O_NOFOLLOW` open fails; the regression test proves unchanged fd count and no artifacts.
