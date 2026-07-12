@@ -68,43 +68,77 @@ def write_artifact(root, relative, contents=b"{}"):
     return "sha256:" + hashlib.sha256(contents).hexdigest()
 
 
-def add_transparent_contract(root, *, validation="passed", mode="interactive", retry=False):
+def add_transparent_contract(root, *, asset_id="orb", validation="passed", mode="interactive", retry=False):
     path = _manifest_path(root, "assets")
     value = json.loads(path.read_text())
     value["mode"] = mode
     value["approval"]["approved_by"] = "automation" if mode == "automatic" else "user"
-    prompt_checksum = write_artifact(root, "assets/prompts/dashboard/orb.r1.md", b"prompt")
+    prompt_path = f"assets/prompts/dashboard/{asset_id}.r1.md"
+    prompt_checksum = write_artifact(root, prompt_path, f"prompt {asset_id}".encode())
+    reference_path = f"assets/refs/dashboard/{asset_id}-crop.png"
+    reference_checksum = write_artifact(root, reference_path, f"reference {asset_id}".encode())
+    palette = ["#00ff00", "#ff00ff", "#00ffff", "#0000ff", "#ff0000", "#ffff00"]
+    candidates = [{"color": color, "minimum_delta_e": 40.0, "edge_minimum_delta_e": 40.0,
+                   "conflict_ratio": 0.0, "minimum_required_delta_e": 20.0,
+                   "dominant_minimum_delta_e": 30.0, "protected_minimum_delta_e": 30.0,
+                   "score": 80.0, "decision": "selected" if color == "#ff00ff" else "rejected",
+                   "reason": "measured safe separation"} for color in palette]
     contract = {
-        "schema_version": "1.0", "revision": 1, "screen_id": "dashboard", "asset_id": "orb",
-        "mode": "key_color", "selected_color": "#ff00ff", "prompt_path": "assets/prompts/dashboard/orb.r1.md",
-        "prompt_checksum": prompt_checksum,
+        "schema_version": "1.0", "revision": 1, "screen_id": "dashboard", "asset_id": asset_id,
+        "mode": "key_color", "selected_color": "#ff00ff", "threshold_delta_e": 18.0,
+        "feather_delta_e": 8.0, "edge_contract": 1, "padding": 8, "despill": True,
+        "material_risks": [], "candidates": candidates, "reference_crop": reference_path,
+        "reference_checksum": reference_checksum, "prompt_path": prompt_path, "prompt_checksum": prompt_checksum,
     }
     contract_bytes = json.dumps(contract, sort_keys=True).encode()
-    contract_checksum = write_artifact(root, "assets/background-contracts/dashboard/orb.r1.json", contract_bytes)
-    value["outputs"].append(output("background_contract", "assets/background-contracts/dashboard/orb.r1.json",
-                                   checksum=contract_checksum, screen_id="dashboard", asset_id="orb", revision=1))
+    contract_path = f"assets/background-contracts/dashboard/{asset_id}.r1.json"
+    contract_checksum = write_artifact(root, contract_path, contract_bytes)
+    value["outputs"].append(output("asset_prompt", prompt_path, checksum=prompt_checksum,
+                                   screen_id="dashboard", asset_id=asset_id))
+    value["outputs"].append(output("background_contract", contract_path,
+                                   checksum=contract_checksum, screen_id="dashboard", asset_id=asset_id, revision=1))
     if validation:
-        raw_checksum = write_artifact(root, "assets/raw/dashboard/orb.png", b"raw")
-        metadata = {"schema_version": "1.0", "screen_id": "dashboard", "asset_id": "orb",
-                    "background_contract_path": "assets/background-contracts/dashboard/orb.r1.json",
-                    "background_contract_checksum": contract_checksum, "output_path": "assets/raw/dashboard/orb.png",
-                    "output_checksum": raw_checksum, "background_validation": {"status": validation,
-                    "raw_checksum": raw_checksum, "prompt_checksum": prompt_checksum,
-                    "contract_checksum": contract_checksum}}
-        metadata_checksum = write_artifact(root, "assets/raw/dashboard/orb.png.json", json.dumps(metadata).encode())
-        value["outputs"].append(output("asset_raw", "assets/raw/dashboard/orb.png", checksum=raw_checksum,
-                                      screen_id="dashboard", asset_id="orb", metadata_path="assets/raw/dashboard/orb.png.json",
+        raw_path = f"assets/raw/dashboard/{asset_id}.png"
+        raw_checksum = write_artifact(root, raw_path, f"raw {asset_id}".encode())
+        validation_value = {"status": validation, "failure_code": None if validation == "passed" else "background_not_uniform",
+                            "measurements": {"border_coverage": 1.0}, "raw_checksum": raw_checksum,
+                            "prompt_checksum": prompt_checksum, "contract_checksum": contract_checksum}
+        metadata = {"schema_version": "1.0", "state": "generated_raw", "attempts": 1,
+                    "screen_id": "dashboard", "asset_id": asset_id, "prompt_path": prompt_path,
+                    "prompt_checksum": prompt_checksum, "reference_crop": reference_path,
+                    "reference_checksum": reference_checksum, "provider": "fake", "model": "fake",
+                    "mime_type": "image/png", "background_contract_path": contract_path,
+                    "background_contract_checksum": contract_checksum, "background_validation": validation_value,
+                    "output_path": raw_path, "output_checksum": raw_checksum}
+        metadata_path = raw_path + ".json"
+        metadata_checksum = write_artifact(root, metadata_path, json.dumps(metadata).encode())
+        value["outputs"].append(output("asset_raw", raw_path, checksum=raw_checksum,
+                                      screen_id="dashboard", asset_id=asset_id, metadata_path=metadata_path,
                                       metadata_checksum=metadata_checksum))
     if retry:
-        digest = "sha256:" + "1" * 64
+        failure_path = f"assets/raw-failures/dashboard/{asset_id}.a1." + "1" * 32 + ".json"
+        failure = {"schema_version": "1.0", "screen_id": "dashboard", "asset_id": asset_id,
+                   "contract_path": contract_path, "contract_checksum": contract_checksum, "contract_revision": 1,
+                   "candidate": "#ff00ff", "raw_attempt_count": 1, "failure_code": "background_not_uniform",
+                   "raw_checksum": None, "details": "details redacted"}
+        failure_checksum = write_artifact(root, failure_path, json.dumps(failure).encode())
+        value["outputs"].append(output("raw_generation_failure", failure_path, checksum=failure_checksum,
+                                      screen_id="dashboard", asset_id=asset_id))
+        next_prompt_path = f"assets/prompts/dashboard/{asset_id}.r2.md"
+        next_prompt_checksum = write_artifact(root, next_prompt_path, f"retry prompt {asset_id}".encode())
+        next_contract = json.loads(json.dumps(contract)); next_contract.update(revision=2, selected_color="#00ffff",
+            prompt_path=next_prompt_path, prompt_checksum=next_prompt_checksum)
+        for candidate in next_contract["candidates"]:
+            candidate["decision"] = "selected" if candidate["color"] == "#00ffff" else "rejected"
+        next_contract_path = f"assets/background-contracts/dashboard/{asset_id}.r2.json"
+        next_checksum = write_artifact(root, next_contract_path, json.dumps(next_contract, sort_keys=True).encode())
         value["outputs"].append({"kind": "background_retry_authorization", "status": "approved",
-            "schema_version": "1.0", "screen_id": "dashboard", "asset_id": "orb", "mode": mode,
+            "schema_version": "1.0", "screen_id": "dashboard", "asset_id": asset_id, "mode": mode,
             "actor": "automation" if mode == "automatic" else "user", "additional_attempt_budget": 1,
             "consumed_count": 0, "prior_attempt_count": 1, "prior_contract_checksum": contract_checksum,
-            "prior_contract_revision": 1, "failure_path": "assets/raw-failures/dashboard/orb.a1." + "1" * 32 + ".json",
-            "failure_checksum": digest, "next_candidate": "#00ffff",
-            "next_contract_path": "assets/background-contracts/dashboard/orb.r2.json",
-            "next_contract_checksum": digest, "next_contract_revision": 2})
+            "prior_contract_revision": 1, "failure_path": failure_path, "failure_checksum": failure_checksum,
+            "next_candidate": "#00ffff", "next_contract_path": next_contract_path,
+            "next_contract_checksum": next_checksum, "next_contract_revision": 2})
     path.write_text(json.dumps(value))
     return contract_checksum
 
@@ -429,6 +463,96 @@ class OrchestratorTests(unittest.TestCase):
             self.assertEqual(next(item for item in assets["outputs"] if item["kind"] == "background_contract")["status"], "stale")
             for stage in ("ui-ir", "frontend", "verification"):
                 self.assertEqual(json.loads(_manifest_path(root, stage).read_text())["status"], "stale")
+
+    def test_two_transparent_assets_with_current_contracts_route_deterministically_to_preparation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); completed_pipeline(root, through="asset_prompt")
+            assets = json.loads(_manifest_path(root, "assets").read_text())
+            next(item for item in assets["outputs"] if item["kind"] == "asset_prompt")["transparency_required"] = True
+            write_manifest(root, assets)
+            add_transparent_contract(root, asset_id="alpha", validation="passed")
+            add_transparent_contract(root, asset_id="beta", validation="passed")
+            action = self.state.next_action(root)
+        self.assertEqual(action, {"action": "run_specialist", "skill": "preparing-transparent-assets"})
+
+    def test_duplicate_current_contract_for_one_asset_routes_to_prompt_correction(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); completed_pipeline(root, through="asset_prompt")
+            assets = json.loads(_manifest_path(root, "assets").read_text())
+            next(item for item in assets["outputs"] if item["kind"] == "asset_prompt")["transparency_required"] = True
+            write_manifest(root, assets); add_transparent_contract(root)
+            assets = json.loads(_manifest_path(root, "assets").read_text())
+            assets["outputs"].append(dict(next(item for item in assets["outputs"] if item["kind"] == "background_contract")))
+            write_manifest(root, assets)
+            action = self.state.next_action(root)
+        self.assertEqual(action, {"action": "run_specialist", "skill": "writing-asset-prompts"})
+
+    def test_prompt_or_reference_drift_stales_bound_asset_chain_and_downstream(self):
+        for relative in ("assets/prompts/dashboard/orb.r1.md", "assets/refs/dashboard/orb-crop.png"):
+            with self.subTest(relative=relative), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory); completed_pipeline(root, through="frontend_source")
+                assets = json.loads(_manifest_path(root, "assets").read_text())
+                next(item for item in assets["outputs"] if item["kind"] == "asset_prompt")["transparency_required"] = True
+                write_manifest(root, assets); add_transparent_contract(root)
+                (root / ".pixsembly" / relative).write_text("drift")
+                action = self.state.next_action(root)
+                self.assertEqual(action, {"action": "run_specialist", "skill": "writing-asset-prompts"})
+                assets = json.loads(_manifest_path(root, "assets").read_text())
+                self.assertTrue(all(item["status"] == "stale" for item in assets["outputs"]
+                                    if item.get("kind") in {"background_contract", "asset_raw", "raw_asset", "prepared_asset"}))
+                self.assertEqual(json.loads(_manifest_path(root, "frontend").read_text())["status"], "stale")
+
+    def test_strict_retry_authority_rejects_extra_nonfinite_bad_path_and_symlink_evidence(self):
+        mutations = ("extra", "nonfinite", "bad_path", "symlink")
+        for mutation in mutations:
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory); completed_pipeline(root, through="asset_prompt")
+                assets = json.loads(_manifest_path(root, "assets").read_text())
+                next(item for item in assets["outputs"] if item["kind"] == "asset_prompt")["transparency_required"] = True
+                write_manifest(root, assets); add_transparent_contract(root, validation=None, mode="automatic", retry=True)
+                assets = json.loads(_manifest_path(root, "assets").read_text()); auth = next(
+                    item for item in assets["outputs"] if item.get("kind") == "background_retry_authorization")
+                if mutation == "extra": auth["extra"] = True
+                elif mutation == "nonfinite": auth["additional_attempt_budget"] = float("inf")
+                elif mutation == "bad_path": auth["next_contract_path"] = "assets/background-contracts/dashboard/../escape.json"
+                else:
+                    failure = root / ".pixsembly" / auth["failure_path"]; failure.unlink(); failure.symlink_to(root / ".pixsembly/assets/assets-plan.json")
+                write_manifest(root, assets)
+                action = self.state.next_action(root)
+            self.assertEqual(action["action"], "invalid_state")
+            self.assertEqual(action["stage"], "assets")
+
+    def test_closed_background_contract_rejects_extra_nonfinite_bad_path_and_symlink(self):
+        for mutation in ("extra", "nonfinite", "bad_path", "symlink"):
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as directory:
+                root=Path(directory); completed_pipeline(root,through="asset_prompt")
+                assets=json.loads(_manifest_path(root,"assets").read_text()); next(x for x in assets["outputs"] if x["kind"]=="asset_prompt")["transparency_required"]=True; write_manifest(root,assets)
+                add_transparent_contract(root,validation=None); assets=json.loads(_manifest_path(root,"assets").read_text())
+                record=next(x for x in assets["outputs"] if x["kind"]=="background_contract"); path=root/".pixsembly"/record["path"]
+                if mutation=="symlink": path.unlink(); path.symlink_to(root/".pixsembly/assets/assets-plan.json")
+                else:
+                    contract=json.loads(path.read_text())
+                    if mutation=="extra": contract["extra"]=True
+                    elif mutation=="nonfinite": contract["threshold_delta_e"]=float("inf")
+                    else: contract["prompt_path"]="assets/prompts/dashboard/../escape.md"
+                    path.write_text(json.dumps(contract)); record["checksum"]="sha256:"+hashlib.sha256(path.read_bytes()).hexdigest(); write_manifest(root,assets)
+                self.assertEqual(self.state.next_action(root),{"action":"run_specialist","skill":"writing-asset-prompts"})
+
+    def test_closed_raw_validation_rejects_extra_nonfinite_bad_path_and_symlink(self):
+        for mutation in ("extra", "nonfinite", "bad_path", "symlink"):
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as directory:
+                root=Path(directory); completed_pipeline(root,through="asset_prompt")
+                assets=json.loads(_manifest_path(root,"assets").read_text()); next(x for x in assets["outputs"] if x["kind"]=="asset_prompt")["transparency_required"]=True; write_manifest(root,assets)
+                add_transparent_contract(root); assets=json.loads(_manifest_path(root,"assets").read_text()); raw=next(x for x in assets["outputs"] if x.get("asset_id")=="orb" and x["kind"]=="asset_raw")
+                path=root/".pixsembly"/raw["metadata_path"]
+                if mutation=="symlink": path.unlink(); path.symlink_to(root/".pixsembly/assets/assets-plan.json")
+                else:
+                    metadata=json.loads(path.read_text())
+                    if mutation=="extra": metadata["background_validation"]["extra"]=True
+                    elif mutation=="nonfinite": metadata["background_validation"]["measurements"]["border_coverage"]=float("inf")
+                    else: metadata["output_path"]="assets/raw/dashboard/../escape.png"
+                    path.write_text(json.dumps(metadata)); raw["metadata_checksum"]="sha256:"+hashlib.sha256(path.read_bytes()).hexdigest(); write_manifest(root,assets)
+                action=self.state.next_action(root); self.assertEqual(action["action"],"invalid_state"); self.assertEqual(action["stage"],"assets")
 
 
 if __name__ == "__main__":

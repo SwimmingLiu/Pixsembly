@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import math
+import os
 import re
 import sys
 from pathlib import Path
@@ -23,6 +26,24 @@ RETRY_AUTHORIZATION_KEYS = {"kind", "status", "schema_version", "screen_id", "as
     "next_candidate", "next_contract_path", "next_contract_checksum", "next_contract_revision",
     "additional_attempt_budget", "consumed_count"}
 CHECKSUM = re.compile(r"^sha256:[0-9a-f]{64}$")
+SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+PALETTE = {"#00ff00", "#ff00ff", "#00ffff", "#0000ff", "#ff0000", "#ffff00"}
+CONTRACT_KEYS = {"schema_version", "revision", "screen_id", "asset_id", "mode", "selected_color",
+    "threshold_delta_e", "feather_delta_e", "edge_contract", "padding", "despill", "material_risks",
+    "candidates", "reference_crop", "reference_checksum", "prompt_path", "prompt_checksum"}
+CANDIDATE_KEYS = {"color", "minimum_delta_e", "edge_minimum_delta_e", "conflict_ratio",
+    "minimum_required_delta_e", "dominant_minimum_delta_e", "protected_minimum_delta_e",
+    "score", "decision", "reason"}
+METADATA_KEYS = {"schema_version", "state", "attempts", "screen_id", "asset_id", "prompt_path",
+    "prompt_checksum", "reference_crop", "reference_checksum", "provider", "model", "mime_type",
+    "background_contract_path", "background_contract_checksum", "background_validation",
+    "output_path", "output_checksum"}
+VALIDATION_KEYS = {"status", "failure_code", "measurements", "raw_checksum", "prompt_checksum", "contract_checksum"}
+MEASUREMENT_KEYS = {"border_coverage", "minimum_border_delta_e", "maximum_border_delta_e",
+    "connected_background_ratio", "disconnected_key_pixels", "foreground_pixels", "largest_foreground_component"}
+FAILURE_KEYS = {"schema_version", "screen_id", "asset_id", "contract_path", "contract_checksum",
+    "contract_revision", "candidate", "raw_attempt_count", "failure_code", "raw_checksum", "details"}
+FAILURE_CODES = {"provider_exhausted", "background_not_uniform", "key_color_absent", "subject_color_conflict", "ambiguous_boundary"}
 
 
 def _manifest_path(project_root: Path, stage: str) -> Path:
@@ -91,60 +112,132 @@ def _transparent_assets(project_root: Path, manifest: dict) -> bool:
     return any(str(asset.get("category", "")).lower() not in opaque for asset in assets)
 
 
-def _background_contract(project_root: Path, manifest: dict) -> dict | None:
-    records = [item for item in manifest["outputs"] if item.get("kind") == "background_contract"
-               and item.get("status") == "completed"]
-    if len(records) != 1:
+def _safe_read(project_root: Path, relative: object) -> bytes | None:
+    if not isinstance(relative, str):
         return None
-    record = records[0]
-    path = _artifact_path(project_root, record.get("path"))
-    expected = record.get("checksum")
-    if path is None or not path.is_file() or expected not in {sha256_file(path), f"sha256:{sha256_file(path)}"}:
+    parts = Path(relative).parts
+    if not parts or Path(relative).is_absolute() or ".." in parts or parts[0] != "assets":
         return None
     try:
-        contract = read_json(path)
-    except (OSError, ValueError, TypeError):
+        current = os.open(project_root / ".pixsembly", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            for component in parts[:-1]:
+                following = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=current)
+                os.close(current); current = following
+            fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=current)
+            try:
+                chunks = []
+                while chunk := os.read(fd, 65536): chunks.append(chunk)
+                return b"".join(chunks)
+            finally: os.close(fd)
+        finally: os.close(current)
+    except OSError:
         return None
-    if (contract.get("schema_version") != "1.0" or contract.get("mode") != "key_color"
-            or contract.get("screen_id") != record.get("screen_id")
-            or contract.get("asset_id") != record.get("asset_id")
-            or contract.get("revision") != record.get("revision")
-            or contract.get("prompt_checksum") is None):
-        return None
-    return {"record": record, "value": contract}
 
 
-def _raw_background_validation(project_root: Path, manifest: dict, contract: dict) -> tuple[str, str | None]:
-    raw = _verified_output(project_root, manifest, "asset_raw") or _verified_output(project_root, manifest, "raw_asset")
-    if raw is None:
-        return "missing", None
-    raw_path = _artifact_path(project_root, raw.get("path"))
-    metadata_path = _artifact_path(project_root, raw.get("metadata_path") or f"{raw.get('path')}.json")
-    if raw_path is None or metadata_path is None or not metadata_path.is_file():
-        return "unbound", raw.get("asset_id")
-    expected_metadata = raw.get("metadata_checksum")
-    if expected_metadata is not None and expected_metadata not in {sha256_file(metadata_path), f"sha256:{sha256_file(metadata_path)}"}:
-        return "unbound", raw.get("asset_id")
-    try:
-        metadata = read_json(metadata_path)
-    except (OSError, ValueError, TypeError):
-        return "unbound", raw.get("asset_id")
-    validation = metadata.get("background_validation")
-    record = contract["record"]
-    raw_checksum = raw.get("checksum") or raw.get("sha256")
-    if (not isinstance(validation, dict) or metadata.get("schema_version") != "1.0"
-            or metadata.get("screen_id") != record.get("screen_id")
-            or metadata.get("asset_id") != record.get("asset_id")
-            or metadata.get("background_contract_checksum") != record.get("checksum")
-            or metadata.get("output_checksum") != raw_checksum
-            or validation.get("raw_checksum") != raw_checksum
-            or validation.get("contract_checksum") != record.get("checksum")
-            or validation.get("prompt_checksum") != contract["value"].get("prompt_checksum")):
-        return "unbound", raw.get("asset_id")
-    return str(validation.get("status")), str(raw.get("asset_id") or record.get("asset_id"))
+def _digest(content: bytes | None) -> str | None:
+    return "sha256:" + hashlib.sha256(content).hexdigest() if content is not None else None
 
 
-def _retry_authorized(manifest: dict, asset_id: str | None) -> bool:
+def _strict_contract(value: object, screen_id: str, asset_id: str) -> bool:
+    if not isinstance(value, dict) or set(value) != CONTRACT_KEYS or value.get("schema_version") != "1.0" or value.get("mode") != "key_color": return False
+    revision=value.get("revision")
+    if not isinstance(revision,int) or isinstance(revision,bool) or revision < 1 or value.get("screen_id") != screen_id or value.get("asset_id") != asset_id: return False
+    if value.get("selected_color") not in PALETTE: return False
+    for field in ("threshold_delta_e","feather_delta_e"):
+        number=value.get(field)
+        if not isinstance(number,(int,float)) or isinstance(number,bool) or not math.isfinite(number) or not 0 <= number <= 200: return False
+    if value["threshold_delta_e"] <= 0: return False
+    if not isinstance(value.get("edge_contract"),int) or isinstance(value["edge_contract"],bool) or not 0 <= value["edge_contract"] <= 8: return False
+    if not isinstance(value.get("padding"),int) or isinstance(value["padding"],bool) or not 0 <= value["padding"] <= 4096 or not isinstance(value.get("despill"),bool): return False
+    risks=value.get("material_risks")
+    if not isinstance(risks,list) or any(not isinstance(x,str) or not x.strip() for x in risks) or len(set(risks)) != len(risks): return False
+    candidates=value.get("candidates")
+    if not isinstance(candidates,list) or len(candidates)!=6 or any(not isinstance(x,dict) or set(x)!=CANDIDATE_KEYS for x in candidates): return False
+    if {x.get("color") for x in candidates} != PALETTE: return False
+    selected=[]
+    for item in candidates:
+        for field in ("minimum_delta_e","edge_minimum_delta_e","minimum_required_delta_e","dominant_minimum_delta_e","protected_minimum_delta_e","score"):
+            number=item.get(field)
+            if not isinstance(number,(int,float)) or isinstance(number,bool) or not math.isfinite(number): return False
+        ratio=item.get("conflict_ratio")
+        if not isinstance(ratio,(int,float)) or isinstance(ratio,bool) or not math.isfinite(ratio) or not 0 <= ratio <= 1: return False
+        if item.get("decision") not in {"selected","rejected"} or not isinstance(item.get("reason"),str) or not item["reason"].strip(): return False
+        if item["decision"] == "selected": selected.append(item["color"])
+    return (selected == [value["selected_color"]]
+        and value.get("reference_crop") == f"assets/refs/{screen_id}/{asset_id}-crop.png"
+        and value.get("prompt_path") == f"assets/prompts/{screen_id}/{asset_id}.r{revision}.md"
+        and all(isinstance(value.get(field),str) and CHECKSUM.fullmatch(value[field]) for field in ("reference_checksum","prompt_checksum")))
+
+
+def _background_contracts(project_root: Path, manifest: dict) -> dict[tuple[str,str], dict] | None:
+    grouped: dict[tuple[str,str], list[dict]] = {}
+    for item in manifest["outputs"]:
+        if item.get("kind") == "background_contract" and item.get("status") == "completed":
+            key=(item.get("screen_id"),item.get("asset_id"))
+            if not all(isinstance(x,str) and SAFE.fullmatch(x) for x in key): return None
+            grouped.setdefault(key,[]).append(item)
+    if not grouped or any(len(records)!=1 for records in grouped.values()): return None
+    plan_record=_verified_output(project_root,manifest,"asset_plan")
+    if plan_record is not None:
+        try:
+            plan=json.loads(_safe_read(project_root,plan_record["path"])); opaque={"full_bleed","full-bleed","background_image","full_bleed_background"}
+            expected={(screen["id"],asset["id"]) for screen in plan["screens"] for asset in screen["assets"]
+                      if asset.get("status")=="confirmed" and str(asset.get("category","")).lower() not in opaque}
+        except (TypeError,KeyError,json.JSONDecodeError): return None
+        if set(grouped)!=expected: return None
+    result={}
+    for (screen_id,asset_id), records in sorted(grouped.items()):
+        record=records[0]; revision=record.get("revision")
+        expected_path=f"assets/background-contracts/{screen_id}/{asset_id}.r{revision}.json"
+        if not isinstance(revision,int) or isinstance(revision,bool) or revision < 1 or record.get("path") != expected_path or not CHECKSUM.fullmatch(str(record.get("checksum",""))): return None
+        content=_safe_read(project_root,expected_path)
+        if _digest(content) != record["checksum"]: return None
+        try: value=json.loads(content)
+        except (TypeError, json.JSONDecodeError): return None
+        if not _strict_contract(value,screen_id,asset_id): return None
+        prompt=_safe_read(project_root,value["prompt_path"]); reference=_safe_read(project_root,value["reference_crop"])
+        if _digest(prompt)!=value["prompt_checksum"] or _digest(reference)!=value["reference_checksum"]: return None
+        prompts=[x for x in manifest["outputs"] if x.get("kind")=="asset_prompt" and x.get("status")=="completed" and x.get("screen_id")==screen_id and x.get("asset_id")==asset_id]
+        if len(prompts)!=1 or prompts[0].get("path")!=value["prompt_path"] or prompts[0].get("checksum")!=value["prompt_checksum"]: return None
+        result[(screen_id,asset_id)]={"record":record,"value":value}
+    return result
+
+
+def _strict_validation(value: object, contract: dict, raw_checksum: str) -> str | None:
+    if not isinstance(value,dict) or set(value)!=VALIDATION_KEYS or value.get("status") not in {"passed","failed"}: return None
+    if value.get("failure_code") not in ({None} if value["status"]=="passed" else FAILURE_CODES-{"provider_exhausted"}): return None
+    measurements=value.get("measurements")
+    if not isinstance(measurements,dict) or not set(measurements).issubset(MEASUREMENT_KEYS): return None
+    if any(not isinstance(n,(int,float)) or isinstance(n,bool) or not math.isfinite(n) or n < 0 for n in measurements.values()): return None
+    if value.get("raw_checksum")!=raw_checksum or value.get("prompt_checksum")!=contract["value"]["prompt_checksum"] or value.get("contract_checksum")!=contract["record"]["checksum"]: return None
+    return value["status"]
+
+
+def _raw_states(project_root: Path, manifest: dict, contracts: dict) -> dict[tuple[str,str], str]:
+    states={key:"missing" for key in contracts}
+    for key,contract in contracts.items():
+        raws=[x for x in manifest["outputs"] if x.get("kind") in {"asset_raw","raw_asset"} and x.get("status")=="completed" and (x.get("screen_id"),x.get("asset_id"))==key]
+        if len(raws)!=1: states[key]="unbound" if raws else "missing"; continue
+        raw=raws[0]; expected_path=f"assets/raw/{key[0]}/{key[1]}.png"
+        if raw.get("path")!=expected_path or _digest(_safe_read(project_root,expected_path))!=raw.get("checksum"): states[key]="unbound"; continue
+        metadata_path=expected_path+".json"; content=_safe_read(project_root,metadata_path)
+        if raw.get("metadata_path",metadata_path)!=metadata_path or (raw.get("metadata_checksum") is not None and _digest(content)!=raw["metadata_checksum"]): states[key]="unbound"; continue
+        try: metadata=json.loads(content)
+        except (TypeError,json.JSONDecodeError): states[key]="unbound"; continue
+        value=contract["value"]
+        if (not isinstance(metadata,dict) or set(metadata)!=METADATA_KEYS or metadata.get("schema_version")!="1.0" or metadata.get("state")!="generated_raw"
+            or not isinstance(metadata.get("attempts"),int) or isinstance(metadata["attempts"],bool) or metadata["attempts"]<1
+            or metadata.get("screen_id")!=key[0] or metadata.get("asset_id")!=key[1] or metadata.get("prompt_path")!=value["prompt_path"]
+            or metadata.get("prompt_checksum")!=value["prompt_checksum"] or metadata.get("reference_crop")!=value["reference_crop"]
+            or metadata.get("reference_checksum")!=value["reference_checksum"] or metadata.get("background_contract_path")!=contract["record"]["path"]
+            or metadata.get("background_contract_checksum")!=contract["record"]["checksum"] or metadata.get("output_path")!=expected_path
+            or metadata.get("output_checksum")!=raw.get("checksum") or any(not isinstance(metadata.get(x),str) or not metadata[x] for x in ("provider","model","mime_type"))): states[key]="unbound"; continue
+        states[key]=_strict_validation(metadata["background_validation"],contract,raw["checksum"]) or "unbound"
+    return states
+
+
+def _retry_authorized(project_root: Path, manifest: dict, asset_id: str | None, contract: dict | None) -> bool:
     expected_actor = "automation" if manifest["mode"] == "automatic" else "user"
     records = [item for item in manifest["outputs"] if item.get("kind") == "background_retry_authorization"
                and item.get("asset_id") == asset_id]
@@ -154,7 +247,8 @@ def _retry_authorized(manifest: dict, asset_id: str | None) -> bool:
     budget, consumed = record.get("additional_attempt_budget"), record.get("consumed_count")
     integers = ("prior_attempt_count", "prior_contract_revision", "next_contract_revision",
                 "additional_attempt_budget", "consumed_count")
-    return (set(record) == RETRY_AUTHORIZATION_KEYS
+    if contract is None: return False
+    base = (set(record) == RETRY_AUTHORIZATION_KEYS
             and record.get("schema_version") == "1.0" and record.get("status") == "approved"
             and record.get("mode") == manifest["mode"] and record.get("actor") == expected_actor
             and all(isinstance(record.get(field), int) and not isinstance(record[field], bool) for field in integers)
@@ -167,12 +261,56 @@ def _retry_authorized(manifest: dict, asset_id: str | None) -> bool:
             and isinstance(record.get("next_candidate"), str) and re.fullmatch(r"#[0-9a-f]{6}", record["next_candidate"])
             and isinstance(budget, int) and not isinstance(budget, bool) and budget > 0
             and isinstance(consumed, int) and not isinstance(consumed, bool) and 0 <= consumed < budget)
+    if not base: return False
+    screen_id=contract["value"]["screen_id"]
+    if (record.get("screen_id")!=screen_id or record.get("prior_contract_checksum")!=contract["record"]["checksum"]
+        or record.get("prior_contract_revision")!=contract["value"]["revision"] or record.get("next_candidate")==contract["value"]["selected_color"]
+        or record.get("failure_path")!=f"assets/raw-failures/{screen_id}/{asset_id}.a{record['prior_attempt_count']}."+Path(record["failure_path"]).stem.rsplit(".",1)[-1]+".json"
+        or not re.fullmatch(rf"assets/raw-failures/{re.escape(screen_id)}/{re.escape(str(asset_id))}\.a{record['prior_attempt_count']}\.[0-9a-f]{{32}}\.json",record["failure_path"])
+        or record.get("next_contract_path")!=f"assets/background-contracts/{screen_id}/{asset_id}.r{record['next_contract_revision']}.json"): return False
+    failure_content=_safe_read(project_root,record["failure_path"]); next_content=_safe_read(project_root,record["next_contract_path"])
+    if _digest(failure_content)!=record["failure_checksum"] or _digest(next_content)!=record["next_contract_checksum"]: return False
+    failures=[x for x in manifest["outputs"] if x.get("kind")=="raw_generation_failure" and x.get("status")=="completed" and x.get("screen_id")==screen_id and x.get("asset_id")==asset_id]
+    if len(failures)!=1 or failures[0].get("path")!=record["failure_path"] or failures[0].get("checksum")!=record["failure_checksum"]: return False
+    try: failure=json.loads(failure_content); next_contract=json.loads(next_content)
+    except (TypeError,json.JSONDecodeError): return False
+    if (not isinstance(failure,dict) or set(failure)!=FAILURE_KEYS or failure.get("schema_version")!="1.0" or failure.get("screen_id")!=screen_id
+        or failure.get("asset_id")!=asset_id or failure.get("contract_path")!=contract["record"]["path"] or failure.get("contract_checksum")!=contract["record"]["checksum"]
+        or failure.get("contract_revision")!=contract["value"]["revision"] or failure.get("candidate")!=contract["value"]["selected_color"]
+        or failure.get("raw_attempt_count")!=record["prior_attempt_count"] or failure.get("failure_code") not in FAILURE_CODES
+        or (failure.get("raw_checksum") is not None and not CHECKSUM.fullmatch(str(failure["raw_checksum"]))) or failure.get("details")!="details redacted"): return False
+    if not _strict_contract(next_contract,screen_id,str(asset_id)) or next_contract["revision"]!=record["next_contract_revision"] or next_contract["selected_color"]!=record["next_candidate"]: return False
+    if _digest(_safe_read(project_root,next_contract["prompt_path"]))!=next_contract["prompt_checksum"] or _digest(_safe_read(project_root,next_contract["reference_crop"]))!=next_contract["reference_checksum"]: return False
+    attempts=max([failure["raw_attempt_count"]]+[x.get("attempts",0) for x in manifest["outputs"] if x.get("kind")=="asset_raw" and x.get("asset_id")==asset_id and isinstance(x.get("attempts"),int)])
+    return record["prior_attempt_count"]+record["consumed_count"]==attempts
 
 
 def _failed_background_asset(manifest: dict) -> str | None:
     failures = [item for item in manifest["outputs"] if item.get("kind") == "raw_generation_failure"
                 and item.get("status") == "completed" and isinstance(item.get("asset_id"), str)]
     return failures[-1]["asset_id"] if failures else None
+
+
+def _asset_contract_action(project_root: Path, manifest: dict) -> dict[str, str] | None:
+    contracts=_background_contracts(project_root,manifest)
+    if contracts is None: return _specialist("writing-asset-prompts")
+    states=_raw_states(project_root,manifest,contracts)
+    failure_assets=sorted({item.get("asset_id") for item in manifest["outputs"] if item.get("kind")=="raw_generation_failure" and item.get("status")=="completed" and isinstance(item.get("asset_id"),str)})
+    failed_asset=next((asset_id for asset_id in failure_assets if any(key[1]==asset_id and states[key]=="missing" for key in states)),None)
+    if failed_asset is not None:
+        key=next((key for key in sorted(contracts) if key[1]==failed_asset and states[key]=="missing"),None)
+        contract=contracts.get(key) if key else None
+        if _retry_authorized(project_root,manifest,failed_asset,contract): return _specialist("generating-image-assets")
+        if manifest["mode"]=="interactive": return {"action":"request_background_retry_approval","stage":"assets","asset_id":failed_asset}
+        return {"action":"invalid_state","stage":"assets","reason":"background retry requires explicit valid unspent authority"}
+    for key in sorted(states):
+        state=states[key]
+        if state=="failed":
+            if _retry_authorized(project_root,manifest,key[1],contracts[key]): return _specialist("generating-image-assets")
+            if manifest["mode"]=="interactive": return {"action":"request_background_retry_approval","stage":"assets","asset_id":key[1]}
+            return {"action":"invalid_state","stage":"assets","reason":"background retry requires explicit valid unspent authority"}
+        if state=="unbound": return {"action":"invalid_state","stage":"assets","reason":f"raw background validation is stale, malformed, or unbound: {key[0]}/{key[1]}"}
+    return None
 
 
 def _invalidate_asset_contract_drift(project_root: Path) -> None:
@@ -191,7 +329,15 @@ def _invalidate_asset_contract_drift(project_root: Path) -> None:
         artifact = _artifact_path(project_root, item.get("path"))
         expected = item.get("checksum")
         actual = sha256_file(artifact) if artifact is not None and artifact.is_file() else None
-        if expected not in {actual, f"sha256:{actual}" if actual else None}:
+        bound_ok=False
+        if expected in {actual, f"sha256:{actual}" if actual else None}:
+            content=_safe_read(project_root,item.get("path"))
+            try: contract=json.loads(content)
+            except (TypeError,json.JSONDecodeError): contract=None
+            if isinstance(contract,dict):
+                bound_ok=(_digest(_safe_read(project_root,contract.get("prompt_path")))==contract.get("prompt_checksum")
+                          and _digest(_safe_read(project_root,contract.get("reference_crop")))==contract.get("reference_checksum"))
+        if not bound_ok:
             item["status"] = "stale"
             changed = True
     if changed:
@@ -335,24 +481,8 @@ def next_action(project_root: Path) -> dict[str, str]:
     entry_assets = _manifest(project_root, "assets")
     entry_ui_ir = _manifest(project_root, "ui-ir")
     if entry_assets is not None and _invalid_manifest("assets", entry_assets) is None and _transparent_assets(project_root, entry_assets):
-        entry_contract = _background_contract(project_root, entry_assets)
-        if entry_contract is None:
-            return _specialist("writing-asset-prompts")
-        failed_asset = _failed_background_asset(entry_assets)
-        if failed_asset is not None and not (_verified_output(project_root, entry_assets, "asset_raw") or _verified_output(project_root, entry_assets, "raw_asset")):
-            if _retry_authorized(entry_assets, failed_asset):
-                return _specialist("generating-image-assets")
-            if entry_assets["mode"] == "interactive":
-                return {"action": "request_background_retry_approval", "stage": "assets", "asset_id": failed_asset}
-            return {"action": "invalid_state", "stage": "assets", "reason": "background retry requires explicit unspent authority"}
-        if _verified_output(project_root, entry_assets, "asset_raw") or _verified_output(project_root, entry_assets, "raw_asset"):
-            validation, asset_id = _raw_background_validation(project_root, entry_assets, entry_contract)
-            if validation != "passed":
-                if validation == "failed" and _retry_authorized(entry_assets, asset_id):
-                    return _specialist("generating-image-assets")
-                if validation == "failed" and entry_assets["mode"] == "interactive":
-                    return {"action": "request_background_retry_approval", "stage": "assets", "asset_id": asset_id}
-                return {"action": "invalid_state", "stage": "assets", "reason": "raw background validation is missing, stale, or unbound"}
+        action=_asset_contract_action(project_root,entry_assets)
+        if action is not None: return action
     if (
         entry_assets is not None
         and entry_ui_ir is not None
@@ -406,27 +536,10 @@ def next_action(project_root: Path) -> dict[str, str]:
         if not _output_ready(assets, "asset_prompt"):
             return _specialist("writing-asset-prompts")
         transparent = _transparent_assets(project_root, assets)
-        contract = _background_contract(project_root, assets) if transparent else None
-        if transparent and contract is None:
-            return _specialist("writing-asset-prompts")
+        contract_action = _asset_contract_action(project_root,assets) if transparent else None
+        if contract_action is not None: return contract_action
         if not (_output_ready(assets, "raw_asset") or _output_ready(assets, "asset_raw")):
-            failed_asset = _failed_background_asset(assets)
-            if failed_asset is not None:
-                if _retry_authorized(assets, failed_asset):
-                    return _specialist("generating-image-assets")
-                if assets["mode"] == "interactive":
-                    return {"action": "request_background_retry_approval", "stage": "assets", "asset_id": failed_asset}
-                return {"action": "invalid_state", "stage": "assets", "reason": "background retry requires explicit unspent authority"}
             return _specialist("generating-image-assets")
-        if contract is not None:
-            validation, asset_id = _raw_background_validation(project_root, assets, contract)
-            if validation != "passed":
-                if validation == "failed":
-                    if _retry_authorized(assets, asset_id):
-                        return _specialist("generating-image-assets")
-                    if assets["mode"] == "interactive":
-                        return {"action": "request_background_retry_approval", "stage": "assets", "asset_id": asset_id}
-                return {"action": "invalid_state", "stage": "assets", "reason": "raw background validation is missing, stale, or unbound"}
         if not _output_ready(assets, "prepared_asset"):
             return _specialist("preparing-transparent-assets")
 

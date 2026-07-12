@@ -45,5 +45,23 @@ Observed the expected installation-surface failure because the background-contra
 
 ## Risks
 
-- The orchestrator validates the routing-relevant closed retry record and checksum chain; specialist consumers remain authoritative for full background-contract numerical semantics and failure-evidence contents.
-- Multi-transparent-asset orchestration still selects the latest failed asset for a single next action, consistent with the orchestrator's one-action contract; later assets are reevaluated on the next invocation.
+- Multiple transparent assets are evaluated in sorted `(screen_id, asset_id)` order and one next action is returned; remaining assets are reevaluated on the next invocation.
+
+## Review remediation
+
+The first review failed because the implementation treated background contracts and raw outputs as global singletons and performed only routing-level validation. The corrected implementation now:
+
+- accepts exactly one current completed contract per `(screen_id, asset_id)` while rejecting duplicate current records and allowing unrelated/stale revisions;
+- validates the complete closed background-contract and candidate schemas locally, including finite numeric bounds and canonical paths;
+- validates the complete raw metadata/validation envelope and checksum bindings per asset;
+- hashes the actual prompt and reference-crop bytes and propagates their drift through raw, prepared, UI IR, frontend, and verification state;
+- validates exact retry authorization, failure evidence, next contract, next prompt/reference, actor/mode, revisions, candidates, attempts, consumed count, and budget equations;
+- reads every security-sensitive asset artifact using descriptor-relative `O_NOFOLLOW` traversal without sibling skill imports;
+- covers two simultaneous transparent assets plus extra-field, nonfinite, traversal, checksum, and symlink adversarial cases.
+
+Fresh evidence after remediation:
+
+- focused orchestrator/contracts/layout suite: 46 tests passed;
+- plugin verifier: `Pixsembly plugin verified: 11 skills`;
+- full discovered suite: 328 tests passed;
+- `git diff --check`: clean.
