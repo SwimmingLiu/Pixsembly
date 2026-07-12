@@ -23,7 +23,6 @@ CHECKSUM = re.compile(r"^sha256:[0-9a-f]{64}$")
 HISTORY_KEYS = {"round", "action", "note"}
 DECISION_KEYS = {"id", "decision", "directive", "history"}
 BBOX_KEYS = {"x", "y", "width", "height", "purpose"}
-DIRECTIVES = {"ai_candidate", "user_required", "user_forbidden"}
 
 
 class AssetPromptError(RuntimeError):
@@ -69,8 +68,8 @@ def require_slug(value: Any, field: str) -> str:
 
 
 def require_text(value: Any, field: str) -> str:
-    if not isinstance(value, str) or not value.strip() or "\n" in value or "\r" in value:
-        raise AssetPromptError(f"{field} must be non-empty single-line text")
+    if not isinstance(value, str) or not value.strip():
+        raise AssetPromptError(f"{field} must be non-empty text")
     return value.strip()
 
 
@@ -84,8 +83,8 @@ def validate_relative_path(value: Any, *, prefix: tuple[str, ...], field: str) -
 
 
 def validate_history(value: Any, field: str) -> None:
-    if not isinstance(value, list) or not value:
-        raise AssetPromptError(f"{field} must be a non-empty list")
+    if not isinstance(value, list):
+        raise AssetPromptError(f"{field} must be a list")
     for event in value:
         if not isinstance(event, dict) or set(event) != HISTORY_KEYS:
             raise AssetPromptError(f"{field} event has unsupported fields")
@@ -97,17 +96,16 @@ def validate_history(value: Any, field: str) -> None:
 
 
 def validate_bbox(value: Any, *, width: int, height: int) -> None:
-    if not isinstance(value, dict) or set(value) != BBOX_KEYS:
+    if not isinstance(value, dict) or not set(value).issubset(BBOX_KEYS):
         raise AssetPromptError("asset.source_bbox has unsupported fields")
     for field in ("x", "y", "width", "height"):
-        number = value[field]
+        number = value.get(field)
         if not isinstance(number, int) or isinstance(number, bool):
             raise AssetPromptError(f"asset.source_bbox.{field} must be integer")
     if value["x"] < 0 or value["y"] < 0 or value["width"] < 2 or value["height"] < 2:
         raise AssetPromptError("asset.source_bbox has invalid bounds")
     if value["x"] + value["width"] > width or value["y"] + value["height"] > height:
         raise AssetPromptError("asset.source_bbox exceeds screen")
-    require_text(value["purpose"], "asset.source_bbox.purpose")
 
 
 def validate_output_record(item: Any) -> dict[str, Any]:
@@ -138,13 +136,18 @@ def validate_plan(plan: dict[str, Any], project_root: Path) -> list[tuple[str, d
     seen_screens: set[str] = set()
     seen_assets: set[str] = set()
     for screen in screens:
-        if not isinstance(screen, dict) or set(screen) != SCREEN_KEYS:
+        if not isinstance(screen, dict) or not set(screen).issubset(SCREEN_KEYS):
             raise AssetPromptError("screen has unsupported fields")
+        for field in ("id", "source_image", "width", "height", "checksum", "assets"):
+            if field not in screen:
+                raise AssetPromptError(f"screen missing field: {field}")
         screen_id = require_slug(screen.get("id"), "screen.id")
         if screen_id in seen_screens:
             raise AssetPromptError("duplicate screen id")
         seen_screens.add(screen_id)
         require_text(screen.get("source_image"), "screen.source_image")
+        if not Path(screen["source_image"]).is_absolute():
+            raise AssetPromptError("screen.source_image must be absolute")
         for dimension in ("width", "height"):
             number = screen.get(dimension)
             if not isinstance(number, int) or isinstance(number, bool) or number < 1:
@@ -153,7 +156,7 @@ def validate_plan(plan: dict[str, Any], project_root: Path) -> list[tuple[str, d
             raise AssetPromptError("screen.checksum must be sha256")
         if not isinstance(screen.get("assets"), list):
             raise AssetPromptError("screen.assets must be a list")
-        decisions = screen.get("candidate_decisions")
+        decisions = screen.get("candidate_decisions", [])
         if not isinstance(decisions, list):
             raise AssetPromptError("screen.candidate_decisions must be a list")
         decision_ids: set[str] = set()
@@ -165,8 +168,7 @@ def validate_plan(plan: dict[str, Any], project_root: Path) -> list[tuple[str, d
                 raise AssetPromptError("duplicate candidate decision id")
             decision_ids.add(decision_id)
             require_text(decision["decision"], "candidate_decision.decision")
-            if decision["directive"] not in DIRECTIVES:
-                raise AssetPromptError("candidate_decision.directive is unsupported")
+            require_text(decision["directive"], "candidate_decision.directive")
             validate_history(decision["history"], "candidate_decision.history")
         for asset in screen["assets"]:
             required_asset = ASSET_KEYS - {"source_bbox"}
@@ -181,8 +183,7 @@ def validate_plan(plan: dict[str, Any], project_root: Path) -> list[tuple[str, d
             require_text(asset.get("label"), "asset.label")
             require_text(asset.get("category"), "asset.category")
             require_text(asset.get("rationale"), "asset.rationale")
-            if asset.get("directive") not in DIRECTIVES:
-                raise AssetPromptError("asset.directive is unsupported")
+            require_text(asset.get("directive"), "asset.directive")
             storage = asset.get("storage")
             if not isinstance(storage, dict) or set(storage) != {"final_path"}:
                 raise AssetPromptError("asset.storage must contain only final_path")
@@ -234,7 +235,7 @@ def render_prompt(asset: dict[str, Any], screen_id: str, template_dir: Path) -> 
     template = (template_dir / ("opaque.md" if opaque else "transparent.md")).read_text(encoding="utf-8")
     values = {
         "asset_id": require_slug(asset["id"], "asset.id"),
-        "label": require_text(asset["label"], "asset.label"),
+        "label": " ".join(require_text(asset["label"], "asset.label").split()),
         "reference_crop": validate_relative_path(asset["reference_crop"], prefix=("assets", "refs", screen_id), field="asset.reference_crop"),
         "key_color": choose_key_color(asset),
     }
@@ -265,6 +266,8 @@ def write_prompts(project_root: Path) -> list[dict[str, Any]]:
     updated = dict(manifest)
     updated["outputs"] = retained + records
     manifest_before = manifest_path.read_bytes()
+    prompts_root = assets_dir / "prompts"
+    preexisting_directories = ({prompts_root.resolve()} | {path.resolve() for path in prompts_root.rglob("*") if path.is_dir()}) if prompts_root.exists() else set()
     transaction = Path(tempfile.mkdtemp(prefix=".asset-prompts-txn-", dir=assets_dir))
     staged: list[tuple[Path, Path]] = []
     promoted: list[Path] = []
@@ -286,12 +289,12 @@ def write_prompts(project_root: Path) -> list[dict[str, Any]]:
         raise
     finally:
         shutil.rmtree(transaction, ignore_errors=True)
-        prompts_root = assets_dir / "prompts"
         if prompts_root.exists():
-            for directory in sorted((path for path in prompts_root.rglob("*") if path.is_dir()), key=lambda path: len(path.parts), reverse=True):
+            owned_directories = [path for path in prompts_root.rglob("*") if path.is_dir() and path.resolve() not in preexisting_directories]
+            for directory in sorted(owned_directories, key=lambda path: len(path.parts), reverse=True):
                 if not any(directory.iterdir()):
                     directory.rmdir()
-            if not any(prompts_root.iterdir()):
+            if prompts_root.resolve() not in preexisting_directories and not any(prompts_root.iterdir()):
                 prompts_root.rmdir()
     return records
 

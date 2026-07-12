@@ -259,6 +259,7 @@ class AssetPromptTests(unittest.TestCase):
         sys.modules[spec.name] = module
         spec.loader.exec_module(module)
         cls.prompts = module
+        cls.asset_plan = load_module()
 
     def write_workspace(self, root: Path, *, approved: bool = True) -> tuple[Path, Path]:
         assets = root / ".pixsembly/assets"
@@ -384,7 +385,7 @@ class AssetPromptTests(unittest.TestCase):
             lambda plan: plan["screens"][0]["assets"][0].update(history=[{"round": True, "action": "confirmed", "note": "review"}]),
             lambda plan: plan["screens"][0]["assets"][0].update(directive=3),
             lambda plan: plan["screens"][0].update(candidate_decisions=[{"id": "x", "decision": "excluded", "directive": "ai_candidate", "history": []}, {"id": "x", "decision": "excluded", "directive": "ai_candidate", "history": []}]),
-            lambda plan: plan["screens"][0]["assets"][0].update(source_bbox={"x": 0, "y": 0, "width": 10, "height": 10}),
+            lambda plan: plan["screens"][0]["assets"][0].update(source_bbox={"x": 0, "y": 0, "width": 10, "height": 10, "unexpected": True}),
         ]
         for mutate in mutations:
             with self.subTest(mutate=mutate), tempfile.TemporaryDirectory() as tmp:
@@ -458,6 +459,54 @@ class AssetPromptTests(unittest.TestCase):
 
                 self.assertFalse((root / ".pixsembly/assets/prompts").exists())
                 self.assertEqual(manifest_path.read_bytes(), before)
+
+    def test_task5_and_task6_plan_validation_have_matching_public_semantics(self):
+        cases = {
+            "candidate-decisions-optional": lambda plan: plan["screens"][0].pop("candidate_decisions"),
+            "empty-asset-history": lambda plan: plan["screens"][0]["assets"][0].update(history=[]),
+            "empty-decision-history": lambda plan: plan["screens"][0].update(candidate_decisions=[{"id": "note", "decision": "excluded", "directive": "custom directive", "history": []}]),
+            "coordinate-only-bbox": lambda plan: plan["screens"][0]["assets"][0].update(source_bbox={"x": 0, "y": 0, "width": 10, "height": 10}),
+            "optional-purpose-bbox": lambda plan: plan["screens"][0]["assets"][0].update(source_bbox={"x": 0, "y": 0, "width": 10, "height": 10, "purpose": "reference"}),
+            "arbitrary-text-directive": lambda plan: plan["screens"][0]["assets"][0].update(directive="custom approved directive"),
+            "multiline-text": lambda plan: plan["screens"][0]["assets"][0].update(label="Glass orb\nwith highlights"),
+            "relative-source-rejected": lambda plan: plan["screens"][0].update(source_image="dashboard.png"),
+            "unknown-screen-key-rejected": lambda plan: plan["screens"][0].update(unexpected=True),
+            "missing-bbox-coordinate-rejected": lambda plan: plan["screens"][0]["assets"][0].update(source_bbox={"x": 0, "y": 0, "width": 10}),
+        }
+        for name, mutate in cases.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                plan_path, _ = self.write_workspace(root)
+                plan = json.loads(plan_path.read_text())
+                mutate(plan)
+
+                try:
+                    self.asset_plan.validate_plan(plan)
+                    planning_accepts = True
+                except self.asset_plan.PixsemblyError:
+                    planning_accepts = False
+                try:
+                    self.prompts.validate_plan(plan, root.resolve())
+                    prompt_accepts = True
+                except self.prompts.AssetPromptError:
+                    prompt_accepts = False
+
+                self.assertEqual(prompt_accepts, planning_accepts)
+
+    def test_rollback_preserves_preexisting_empty_prompt_directories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, manifest_path = self.write_workspace(root)
+            preserved = root / ".pixsembly/assets/prompts/preexisting-empty"
+            preserved.mkdir(parents=True)
+            before_manifest = manifest_path.read_bytes()
+
+            with mock.patch.object(self.prompts, "promote_prompt", side_effect=OSError("injected promotion failure")):
+                self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 1)
+
+            self.assertTrue(preserved.is_dir())
+            self.assertEqual(list(preserved.iterdir()), [])
+            self.assertEqual(manifest_path.read_bytes(), before_manifest)
 
 
 if __name__ == "__main__":

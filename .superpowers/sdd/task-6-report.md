@@ -39,6 +39,22 @@ The fresh skill-loaded response is preserved in `tests/skill_behavior/writing-as
 - `rtk python3 -m unittest discover -s tests -q` — 144 tests PASS.
 - `rtk git diff --check` — PASS.
 
+## Interface compatibility follow-up
+
+Aligned the Task 6 consumer exactly with Task 5's accepted public semantics. A shared ten-case compatibility matrix loads both validators in tests and asserts identical accept/reject outcomes for optional `candidate_decisions`, empty histories, coordinate-only and optional-purpose bboxes, arbitrary nonempty directives, multiline text, absolute source paths, unsupported screen keys, and missing bbox coordinates. Production remains self-contained and imports no sibling skill.
+
+The consumer now mirrors Task 5's screen subset/required-field rules, requires absolute `source_image`, accepts optional `candidate_decisions`, permits empty history arrays, treats bbox `purpose` as optional while requiring all four integer coordinates, and validates directives as arbitrary nonempty text. Prompt interpolation safely flattens Task 5-compatible multiline labels.
+
+Rollback cleanup now snapshots pre-transaction directories and removes only empty directories created by the current transaction. A failure regression verifies that a pre-existing empty prompt directory and the manifest remain byte-for-byte/presence unchanged.
+
+Follow-up RED reproduced seven Task 5/Task 6 semantic mismatches and deletion of the pre-existing empty directory. Follow-up verification:
+
+- `rtk python3 -m unittest tests.test_asset_pipeline.AssetPromptTests -q` — 12 tests PASS.
+- `rtk python3 -m unittest tests.test_asset_pipeline tests.test_skill_layout -q` — 29 tests PASS.
+- `rtk python3 -m unittest discover -s tests -q` — 150 tests PASS.
+- `rtk python3 -m py_compile skills/writing-asset-prompts/scripts/asset_prompts.py` — PASS.
+- `rtk git diff --check` — PASS.
+
 ## Concern
 
 The current planning contract communicates opaque full-bleed intent through the asset category (`full_bleed` and supported aliases); it has no dedicated transparency field. The renderer intentionally does not infer opacity from provider settings or import planning internals. If the public asset-plan schema later adds an explicit render-mode field, that field should replace category-based routing in a separately tested contract change.
