@@ -45,3 +45,23 @@ The exact fresh-context baseline and with-skill responses are recorded verbatim 
 ## Concerns
 
 None.
+
+## Findings remediation
+
+Follow-up TDD added five regression boundaries:
+
+- A real subprocess provider failure verifies stderr contains neither traceback, chained cause, API key, nor configured base URL; the CLI emits only a redacted error.
+- A conflict on any planned image or adjacent metadata file aborts the complete set before the first provider call, leaving prior artifacts and the manifest untouched.
+- A path already recorded in the design manifest is also an immutable conflict, even if its artifact is missing.
+- Unsafe and duplicate screen IDs are rejected before prompt/output path resolution.
+- `generate-set` loads `.env` and `.env.local` from `--project-root` before deriving model/provider defaults, allowing project-local `OPENAI_SUB_*` values to select Right Code without printing them.
+
+Fresh verification after remediation:
+
+```text
+rtk python3 -m unittest tests.test_image_providers tests.test_mockup_generation tests.test_skill_layout -v
+Ran 24 tests ... OK
+
+rtk python3 -m unittest discover -s tests
+Ran 126 tests ... OK
+```

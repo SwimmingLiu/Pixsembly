@@ -29,10 +29,11 @@ from image_providers import (
 
 DEFAULT_MODEL = "gpt-image-2"
 DEFAULT_OUTPUT_ROOT = Path.home() / ".local" / "share" / "draw" / "outputs"
+SAFE_SCREEN_ID = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
 
-def load_env_defaults() -> None:
-    cwd = Path.cwd().resolve()
+def load_env_defaults(project_root: Path | None = None) -> None:
+    cwd = (project_root or Path.cwd()).resolve()
     for directory in reversed([cwd, *cwd.parents]):
         for filename in (".env", ".env.local"):
             path = directory / filename
@@ -181,6 +182,10 @@ def generate_one(
     base_url_override: str = "",
 ) -> tuple[Path, Path]:
     """Generate one screen and persist provider metadata next to the image."""
+    expected_metadata = metadata_path_for(output_path)
+    conflicts = [path for path in (output_path, expected_metadata) if path.exists()]
+    if conflicts:
+        raise FileExistsError(f"refusing to overwrite existing mockup artifact: {conflicts[0]}")
     prompt = prompt_path.read_text(encoding="utf-8").strip()
     resolved = resolve_model(model, provider_hint=provider_hint)
     api_key = resolve_api_key(resolved.provider_id)
@@ -210,7 +215,7 @@ def generate_one(
             output_path=output_path,
         )
     except Exception as exc:
-        raise RuntimeError(redact_secrets(str(exc), [api_key, base_url])) from exc
+        raise RuntimeError(redact_secrets(str(exc), [api_key, base_url])) from None
 
     metadata_path = metadata_path_for(final_path)
     metadata = {
@@ -251,15 +256,46 @@ def generate_set(
     if not screen_ids:
         raise ValueError("at least one screen id is required")
 
+    seen: set[str] = set()
+    for screen_id in screen_ids:
+        if not SAFE_SCREEN_ID.fullmatch(screen_id):
+            raise ValueError(f"unsafe screen id: {screen_id!r}")
+        if screen_id in seen:
+            raise ValueError(f"duplicate screen id: {screen_id!r}")
+        seen.add(screen_id)
+
+    planned: list[tuple[str, Path, Path, Path]] = []
+    for screen_id in screen_ids:
+        prompt_path = project_root / ".pixsembly/design/prompts" / f"{screen_id}.md"
+        output_path = project_root / ".pixsembly/design/mockups" / screen_id / f"{revision}.png"
+        planned.append((screen_id, prompt_path, output_path, metadata_path_for(output_path)))
+
+    manifest_path = project_root / ".pixsembly/design/manifest.json"
+    recorded_outputs: set[str] = set()
+    if manifest_path.exists():
+        try:
+            existing_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError) as exc:
+            raise ValueError(f"cannot safely inspect existing design manifest: {exc}") from None
+        recorded_outputs = {
+            record.get("path") for record in existing_manifest.get("outputs", []) if isinstance(record, dict)
+        }
+
+    for _, prompt_path, output_path, metadata_path in planned:
+        if not prompt_path.is_file():
+            raise FileNotFoundError(f"Design prompt not found: {prompt_path}")
+        for artifact in (output_path, metadata_path):
+            if artifact.exists():
+                raise FileExistsError(f"refusing to overwrite existing mockup artifact: {artifact}")
+            relative = _project_path(project_root, artifact)
+            if relative in recorded_outputs:
+                raise FileExistsError(f"manifest already records mockup output: {relative}")
+
     records: list[dict] = []
     prior_output: Path | None = None
     manifest_inputs: list[dict] = []
     manifest_outputs: list[dict] = []
-    for screen_id in screen_ids:
-        prompt_path = project_root / ".pixsembly/design/prompts" / f"{screen_id}.md"
-        if not prompt_path.is_file():
-            raise FileNotFoundError(f"Design prompt not found: {prompt_path}")
-        output_path = project_root / ".pixsembly/design/mockups" / screen_id / f"{revision}.png"
+    for screen_id, prompt_path, output_path, _ in planned:
         screen_refs = [Path(ref).resolve() for ref in references]
         if continuity and prior_output is not None:
             screen_refs.append(prior_output)
@@ -295,7 +331,6 @@ def generate_set(
         "errors": [],
         "created_by": "generating-ui-mockups",
     }
-    manifest_path = project_root / ".pixsembly/design/manifest.json"
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return records
@@ -307,17 +342,20 @@ def _generate_set_cli(argv: list[str]) -> int:
     parser.add_argument("--screen", action="append", dest="screens", required=True)
     parser.add_argument("--revision", type=int, required=True)
     parser.add_argument("--ref", action="append", type=Path, default=[])
-    parser.add_argument("--model", default=default_model())
-    parser.add_argument("--provider", default=default_provider())
+    parser.add_argument("--model")
+    parser.add_argument("--provider")
     parser.add_argument("--no-continuity", action="store_true")
     args = parser.parse_args(argv)
+    load_env_defaults(args.project_root)
+    model = args.model or default_model()
+    provider = args.provider if args.provider is not None else default_provider()
     records = generate_set(
         args.project_root,
         args.screens,
         args.revision,
         args.ref,
-        args.model,
-        args.provider,
+        model,
+        provider,
         continuity=not args.no_continuity,
     )
     print(json.dumps(records, ensure_ascii=False))
@@ -406,5 +444,17 @@ def main() -> int:
     return 0
 
 
+def _cli_redaction_values() -> list[str]:
+    sensitive_names = {
+        "OPENAI_SUB_KEY", "OPENAI_SUB_BASE_URL", "OPENAI_API_KEY", "OPENAI_BASE_URL",
+        "ZENMUX_API_KEY", "ZENMUX_VERTEX_BASE_URL", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GEMINI_BASE_URL",
+    }
+    return [os.getenv(name, "") for name in sensitive_names]
+
+
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        raise SystemExit(main())
+    except Exception as exc:
+        print(f"[ERROR] {redact_secrets(str(exc), _cli_redaction_values())}", file=sys.stderr)
+        raise SystemExit(1) from None
