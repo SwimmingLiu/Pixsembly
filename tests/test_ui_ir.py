@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import hashlib
 import json
 import os
 import tempfile
@@ -524,11 +525,32 @@ class UiIrValidationTests(unittest.TestCase):
         return path
 
     def prepare_asset(self, root: Path, value: dict) -> None:
-        path = root / value["asset_bindings"][0]["prepared_path"]
+        path = root / ".pixsembly" / value["asset_bindings"][0]["prepared_path"]
         path.parent.mkdir(parents=True)
         path.write_bytes(b"prepared hero orb")
-        checksum = "sha256:" + __import__("hashlib").sha256(path.read_bytes()).hexdigest()
+        checksum = "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
         value["source_references"][1]["checksum"] = checksum
+
+    def produce_ir(self, root: Path) -> Path:
+        writer = load_module()
+        design, plan, assets, source = write_upstream(root)
+        mockup = root / ".pixsembly/design/mockups/home/2.png"
+        prepared = root / ".pixsembly/assets/prepared/home/hero-orb.png"
+        mockup.parent.mkdir(parents=True); prepared.parent.mkdir(parents=True)
+        mockup.write_bytes(b"confirmed home mockup"); prepared.write_bytes(b"prepared hero orb")
+        mockup_hash = hashlib.sha256(mockup.read_bytes()).hexdigest()
+        prepared_checksum = "sha256:" + hashlib.sha256(prepared.read_bytes()).hexdigest()
+        design_value = json.loads(design.read_text(encoding="utf-8"))
+        design_value["outputs"][0]["sha256"] = mockup_hash
+        design.write_text(json.dumps(design_value), encoding="utf-8")
+        assets_value = json.loads(assets.read_text(encoding="utf-8"))
+        assets_value["outputs"][0]["checksum"] = prepared_checksum
+        assets.write_text(json.dumps(assets_value), encoding="utf-8")
+        candidate_value = json.loads(source.read_text(encoding="utf-8"))
+        candidate_value["source_references"][0]["checksum"] = "sha256:" + mockup_hash
+        candidate_value["source_references"][1]["checksum"] = prepared_checksum
+        source.write_text(json.dumps(candidate_value), encoding="utf-8")
+        return writer.write_ui_ir(root, source, design, plan, assets, "home")
 
     def test_reports_all_duplicate_token_and_missing_asset_errors_without_mutating_source(self):
         module = load_validator()
@@ -549,12 +571,57 @@ class UiIrValidationTests(unittest.TestCase):
     def test_valid_ir_writes_success_report_and_cli_semantics(self):
         module = load_validator()
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory); value = candidate(); self.prepare_asset(root, value)
-            source = self.write_ir(root, value)
+            root = Path(directory); source = self.produce_ir(root)
             report = json.loads(module.validate_ui_ir(root, source, "home").read_text(encoding="utf-8"))
             self.assertTrue(report["valid"]); self.assertEqual(report["errors"], [])
-            self.assertEqual(report["source_checksum"], "sha256:" + __import__("hashlib").sha256(source.read_bytes()).hexdigest())
+            self.assertEqual(report["source_checksum"], "sha256:" + hashlib.sha256(source.read_bytes()).hexdigest())
             self.assertEqual(module.cli_main(["--project-root", str(root), "--ui-ir", str(source), "--screen-id", "other"]), 1)
+
+    def test_aggregates_layer_and_exact_evidence_contract_errors(self):
+        module = load_validator()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); source = self.produce_ir(root)
+            value = json.loads(source.read_text(encoding="utf-8"))
+            value["component_tree"]["children"][0]["layer"] = True
+            value["source_references"] = [
+                dict(value["source_references"][1]),
+                dict(value["source_references"][1], id="prepared-duplicate"),
+                {"id": "prepared-extra", "kind": "prepared_asset", "asset_id": "extra-orb",
+                 "path": "assets/prepared/home/extra-orb.png", "checksum": "sha256:" + "f" * 64},
+            ]
+            source.write_text(json.dumps(value), encoding="utf-8")
+            report = json.loads(module.validate_ui_ir(root, source, "home").read_text(encoding="utf-8"))
+        messages = "\n".join(error["message"] for error in report["errors"])
+        self.assertIn("layer true requires bound source evidence: hero", messages)
+        self.assertIn("exactly one confirmed mockup", messages)
+        self.assertIn("prepared evidence ids must exactly match bound assets", messages)
+        self.assertIn("exactly one prepared source reference: hero-orb", messages)
+
+    def test_rejects_reserved_keys_and_payloads_recursively_but_preserves_legitimate_text(self):
+        module = load_validator()
+        markers = [
+            "Validation correction: move the hero down 12px",
+            "Visual diff instructions for matching the reference",
+            "export default function Hero() { return <main className=\"hero\" />; }",
+            ".hero { position: absolute; color: red; }",
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); source = self.produce_ir(root)
+            value = json.loads(source.read_text(encoding="utf-8"))
+            value["component_tree"]["children"][0]["children"][0]["text"] = "A simple fix for reporting friction"
+            source.write_text(json.dumps(value), encoding="utf-8")
+            report = json.loads(module.validate_ui_ir(root, source, "home").read_text(encoding="utf-8"))
+            self.assertTrue(report["valid"])
+        for index, marker in enumerate(markers):
+            with self.subTest(marker=marker), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory); source = self.produce_ir(root)
+                value = json.loads(source.read_text(encoding="utf-8"))
+                value["component_tree"]["children"][0]["children"][0]["text"] = marker
+                if index == 0:
+                    value["component_tree"]["children"][0]["children"][0]["validation_fix"] = "move"
+                source.write_text(json.dumps(value), encoding="utf-8")
+                report = json.loads(module.validate_ui_ir(root, source, "home").read_text(encoding="utf-8"))
+                self.assertIn("reserved_payload", {error["code"] for error in report["errors"]})
 
     def test_aggregates_version_bounds_breakpoint_interaction_checksum_and_recursive_shape_errors(self):
         module = load_validator()
@@ -591,6 +658,46 @@ class UiIrValidationTests(unittest.TestCase):
             with self.assertRaisesRegex(module.ValidationError, "output directory escapes project root"):
                 module.validate_ui_ir(root, source, "home")
             self.assertEqual(list(outside.iterdir()), [])
+
+    def test_report_destination_link_race_preserves_competitor(self):
+        module = load_validator()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); source = self.produce_ir(root)
+            destination = root / ".pixsembly/ui-ir/validation/home.json"
+            original_link = module.os.link
+
+            def create_racer(source_path, destination_path, **kwargs):
+                fd = os.open(destination_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600,
+                             dir_fd=kwargs["dst_dir_fd"])
+                os.write(fd, b"owner"); os.close(fd)
+                return original_link(source_path, destination_path, **kwargs)
+
+            with mock.patch.object(module.os, "link", side_effect=create_racer):
+                with self.assertRaises(FileExistsError):
+                    module.validate_ui_ir(root, source, "home")
+            self.assertEqual(destination.read_bytes(), b"owner")
+            self.assertEqual(list(destination.parent.glob(".*.tmp")), [])
+
+    def test_post_link_sync_failure_preserves_competitor_replacement(self):
+        module = load_validator()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); source = self.produce_ir(root)
+            destination = root / ".pixsembly/ui-ir/validation/home.json"
+            calls = 0; original_fsync = module.os.fsync
+
+            def replace_then_fail(fd):
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    destination.unlink(); destination.write_bytes(b"competitor")
+                    raise OSError("directory sync failed")
+                return original_fsync(fd)
+
+            with mock.patch.object(module.os, "fsync", side_effect=replace_then_fail):
+                with self.assertRaisesRegex(OSError, "directory sync failed"):
+                    module.validate_ui_ir(root, source, "home")
+            self.assertEqual(destination.read_bytes(), b"competitor")
+            self.assertEqual(list(destination.parent.glob(".*.tmp")), [])
 
 
 if __name__ == "__main__":

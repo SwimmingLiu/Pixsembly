@@ -25,6 +25,27 @@ EVENTS = {"click", "submit", "change", "hover", "focus"}
 ACTIONS = {"navigate", "toggle", "open", "close", "submit", "select"}
 LAYOUT_MODES = {"flow", "grid", "flex", "absolute"}
 LAYER_TYPES = {"asset", "decorative", "layer", "overlay"}
+FORBIDDEN_FIELDS = {
+    "framework_code", "react_code", "jsx", "css", "javascript", "validation_correction",
+    "validation_corrections", "validation_fix", "validation_fixes", "visual_diff_fix",
+    "visual_diff_correction", "correction_instructions", "fix_instructions",
+}
+FORBIDDEN_FIELD_PATTERNS = (
+    re.compile(r"^validation_(?:correction|fix)(?:es|s)?$"),
+    re.compile(r"^visual_diff_(?:correction|fix|instructions?)$"),
+    re.compile(r"^(?:react|jsx|css|javascript|framework)_(?:code|source|payload)$"),
+)
+PAYLOAD_MARKERS = (
+    re.compile(r"\bvalidation\s+(?:correction|fix)\b", re.I),
+    re.compile(r"\bvisual\s+diff\s+(?:correction|fix|instructions?)\b", re.I),
+    re.compile(r"\bcorrection\s+instructions?\b", re.I),
+    re.compile(r"\b(?:import|export)\s+(?:default\s+)?(?:function|class|const)\b", re.I),
+    re.compile(r"\bclassName\s*=|<\s*[A-Za-z][^>]*\/?>", re.I),
+    re.compile(r"\bReact\.createElement\s*\(", re.I),
+    re.compile(r"\b(?:const|let)\s+[A-Za-z_$][\w$]*\s*=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>", re.I),
+    re.compile(r"(?:^|\s)[.#][A-Za-z_-][\w-]*\s*\{\s*[\w-]+\s*:\s*[^}]+\}", re.I),
+    re.compile(r"(?:^|\s)[\w-]+\s*:\s*[^;{}]+;\s*[\w-]+\s*:\s*[^;{}]+;", re.I),
+)
 
 
 class ValidationError(RuntimeError):
@@ -107,6 +128,20 @@ def read_confined_asset(root: Path, relative: PurePosixPath) -> bytes:
         for descriptor in reversed(descriptors): os.close(descriptor)
 
 
+def reject_reserved(value: Any, collector: Collector, path: str = "") -> None:
+    if isinstance(value, dict):
+        for key, child in value.items():
+            child_path = json_path(path, key)
+            normalized = str(key).lower().replace("-", "_")
+            if normalized in FORBIDDEN_FIELDS or any(pattern.fullmatch(normalized) for pattern in FORBIDDEN_FIELD_PATTERNS):
+                collector.add("reserved_payload", f"reserved field is forbidden: {key}", child_path)
+            reject_reserved(child, collector, child_path)
+    elif isinstance(value, list):
+        for index, child in enumerate(value): reject_reserved(child, collector, json_path(path, index))
+    elif isinstance(value, str) and any(pattern.search(value) for pattern in PAYLOAD_MARKERS):
+        collector.add("reserved_payload", "forbidden stage or code payload in UI IR", path)
+
+
 def number(value: Any, collector: Collector, path: str, *, positive: bool = False) -> bool:
     minimum = 1 if positive else 0
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value < minimum:
@@ -149,7 +184,7 @@ def validate_layout(value: Any, component_type: str | None, layered: bool, token
             token_or_number(value[key], tokens, collector, json_path(path, key))
 
 
-def validate_nodes(node: Any, ids: set[str], asset_components: dict[str, str], breakpoint_ids: set[str],
+def validate_nodes(node: Any, ids: set[str], asset_components: dict[str, str], evidence_layers: set[str], breakpoint_ids: set[str],
                    tokens: dict[str, set[str]], collector: Collector, path: str) -> None:
     if not collector.closed(node, NODE_FIELDS, path):
         return
@@ -165,6 +200,7 @@ def validate_nodes(node: Any, ids: set[str], asset_components: dict[str, str], b
     layered = node.get("layer", False)
     if "layer" in node and not isinstance(layered, bool):
         collector.add("invalid_type", "layer must be a boolean", json_path(path, "layer")); layered = False
+    if layered and component_id: evidence_layers.add(component_id)
     if "text" in node and (not isinstance(node["text"], str) or not node["text"].strip()):
         collector.add("invalid_type", "text must be non-empty", json_path(path, "text"))
     if "layout" in node:
@@ -192,12 +228,13 @@ def validate_nodes(node: Any, ids: set[str], asset_components: dict[str, str], b
         collector.add("invalid_type", "children must be an array", json_path(path, "children"))
     else:
         for index, child in enumerate(children):
-            validate_nodes(child, ids, asset_components, breakpoint_ids, tokens, collector,
+            validate_nodes(child, ids, asset_components, evidence_layers, breakpoint_ids, tokens, collector,
                            json_path(json_path(path, "children"), index))
 
 
 def validate_document(value: Any, root: Path, screen_id: str) -> list[dict[str, Any]]:
     c = Collector()
+    reject_reserved(value, c)
     schema_fields = public_schema_fields()
     if not c.closed(value, schema_fields, ""):
         return c.errors
@@ -268,8 +305,8 @@ def validate_document(value: Any, root: Path, screen_id: str) -> list[dict[str, 
                 if start <= previous_end: c.add("breakpoint_order", "breakpoints overlap or are out of order", path)
                 previous_end = max(previous_end, end)
 
-    component_ids: set[str] = set(); asset_components: dict[str, str] = {}
-    validate_nodes(value.get("component_tree"), component_ids, asset_components, breakpoint_ids, token_ids, c, "/component_tree")
+    component_ids: set[str] = set(); asset_components: dict[str, str] = {}; evidence_layers: set[str] = set()
+    validate_nodes(value.get("component_tree"), component_ids, asset_components, evidence_layers, breakpoint_ids, token_ids, c, "/component_tree")
 
     bindings = value.get("asset_bindings")
     asset_checksums: dict[str, str] = {}
@@ -299,21 +336,25 @@ def validate_document(value: Any, root: Path, screen_id: str) -> list[dict[str, 
                 c.add("asset_path", "prepared asset path is not canonical", path + "/prepared_path")
             else:
                 try:
-                    asset_bytes = read_confined_asset(root, pure)
+                    asset_bytes = read_confined_asset(root / ".pixsembly", pure)
                 except OSError:
                     c.add("asset_missing", f"prepared asset does not exist: {prepared_path}", path + "/prepared_path")
                 else:
                     if asset_id: asset_checksums[asset_id] = sha256_bytes(asset_bytes)
     if set(asset_components.values()) != bound_assets:
         c.add("component_relationship", "every component asset must have one prepared binding", "/asset_bindings")
+    for component_id in sorted(evidence_layers.difference(bound_components)):
+        c.add("component_relationship", f"layer true requires bound source evidence: {component_id}", "/component_tree")
 
-    references = value.get("source_references"); refs_by_asset: dict[str, list[dict[str, Any]]] = {}; reference_ids: set[str] = set()
+    references = value.get("source_references"); refs_by_asset: dict[str, list[dict[str, Any]]] = {}; reference_ids: set[str] = set(); mockups: list[dict[str, Any]] = []
     if not isinstance(references, list): c.add("invalid_type", "source_references must be an array", "/source_references")
     else:
         for index, ref in enumerate(references):
             path = f"/source_references/{index}"; kind = ref.get("kind") if isinstance(ref, dict) else None
             allowed = {"id", "kind", "path", "checksum"} if kind == "confirmed_mockup" else {"id", "kind", "asset_id", "path", "checksum"}
             if not c.closed(ref, allowed, path): continue
+            if set(ref) != allowed:
+                c.add("closed_shape", "source reference is incomplete", path)
             ref_id = c.identifier(ref.get("id"), path + "/id")
             if ref_id:
                 if ref_id in reference_ids: c.add("duplicate_id", f"duplicate source reference id: {ref_id}", path + "/id")
@@ -322,6 +363,24 @@ def validate_document(value: Any, root: Path, screen_id: str) -> list[dict[str, 
             checksum = ref.get("checksum")
             if not isinstance(checksum, str) or not CHECKSUM.fullmatch(checksum): c.add("invalid_checksum", "checksum must be sha256", path + "/checksum")
             if kind == "prepared_asset": refs_by_asset.setdefault(str(ref.get("asset_id")), []).append(ref)
+            elif kind == "confirmed_mockup": mockups.append(ref)
+        if len(mockups) != 1:
+            c.add("component_relationship", "source evidence requires exactly one confirmed mockup", "/source_references")
+        else:
+            mockup = mockups[0]; mockup_path = mockup.get("path")
+            pattern = re.compile(rf"^design/mockups/{re.escape(screen_id)}/[1-9][0-9]*\.png$")
+            pure_mockup = PurePosixPath(mockup_path) if isinstance(mockup_path, str) else None
+            if not pure_mockup or pure_mockup.is_absolute() or ".." in pure_mockup.parts or not pattern.fullmatch(mockup_path):
+                c.add("asset_path", "confirmed mockup path is not canonical", "/source_references")
+            else:
+                try: mockup_bytes = read_confined_asset(root / ".pixsembly", pure_mockup)
+                except OSError: c.add("asset_missing", f"confirmed mockup does not exist: {mockup_path}", "/source_references")
+                else:
+                    if mockup.get("checksum") != sha256_bytes(mockup_bytes):
+                        c.add("asset_checksum_mismatch", "confirmed mockup checksum mismatch", "/source_references")
+        prepared_evidence_ids = [ref.get("asset_id") for refs in refs_by_asset.values() for ref in refs]
+        if len(prepared_evidence_ids) != len(bound_assets) or set(prepared_evidence_ids) != bound_assets:
+            c.add("component_relationship", "prepared evidence ids must exactly match bound assets", "/source_references")
         for asset_id in bound_assets:
             matches = refs_by_asset.get(asset_id, [])
             if len(matches) != 1:
