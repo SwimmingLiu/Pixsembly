@@ -60,3 +60,12 @@ or metadata partials; the swap test proves publication remains on the preopened
 directory inode. The matrix exposed missing screen dimension validation and overly
 broad fault mocks; both were corrected. Fresh results: 11 focused and 161 full
 tests passed, with a clean diff check.
+
+## Final contract and publication audit
+
+Vendored the exact Task 5 plan validator and Task 1 manifest validator into the
+skill (no sibling runtime imports). Raw publication now uses hard-link
+create-if-absent against preopened directory descriptors, preventing a late leaf
+race from overwriting user data. Added a dedicated final-manifest commit hook and
+proved rollback plus redacted failure persistence. Fresh verification: 13 focused
+tests and 163 full-suite tests passed; diff check passed.

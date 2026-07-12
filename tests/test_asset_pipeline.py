@@ -532,11 +532,7 @@ class AssetGenerationTests(unittest.TestCase):
                         return original_write(path, *args, **kwargs)
                     patches.append(mock.patch.object(Path, "write_text", new=fail_metadata))
                 elif fault == "promotion":
-                    original_replace = self.generator.os.replace
-                    def fail_promotion(src, dst, *args, **kwargs):
-                        if kwargs.get("dst_dir_fd") is not None: raise OSError("SECRET traceback")
-                        return original_replace(src, dst, *args, **kwargs)
-                    patches.append(mock.patch.object(self.generator.os, "replace", new=fail_promotion))
+                    patches.append(mock.patch.object(self.generator.os, "link", side_effect=OSError("SECRET traceback")))
                 else:
                     original = self.generator.atomic_manifest; calls = 0
                     def fail_once(path, value):
@@ -563,6 +559,29 @@ class AssetGenerationTests(unittest.TestCase):
                 self.assertEqual(self.generator.cli_main(["generate-assets", "--project-root", str(root)]), 0)
             self.assertEqual(list(outside.rglob("*")), [])
             self.assertTrue((root / ".pixsembly/assets/raw-original/dashboard/glass-orb.png").exists())
+
+    def test_leaf_created_after_preopen_is_not_overwritten(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); manifest = self.write_workspace(root); created = False
+            def fake(**kwargs):
+                nonlocal created
+                if not created:
+                    leaf = root / ".pixsembly/assets/raw/dashboard/glass-orb.png"
+                    leaf.write_bytes(b"owner"); created = True
+                return b"png", "image/png", "p", "m"
+            with mock.patch.object(self.generator, "generate_raw", side_effect=fake):
+                self.assertEqual(self.generator.cli_main(["generate-assets", "--project-root", str(root)]), 1)
+            self.assertEqual((root / ".pixsembly/assets/raw/dashboard/glass-orb.png").read_bytes(), b"owner")
+            self.assertIn('"state": "failed"', manifest.read_text())
+
+    def test_final_manifest_commit_failure_rolls_back_promotions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); manifest = self.write_workspace(root)
+            with mock.patch.object(self.generator, "generate_raw", return_value=(b"png", "image/png", "p", "m")), \
+                 mock.patch.object(self.generator, "commit_final_manifest", side_effect=OSError("SECRET traceback")) as hook:
+                self.assertEqual(self.generator.cli_main(["generate-assets", "--project-root", str(root)]), 1)
+            hook.assert_called_once(); self.assertEqual(list((root / ".pixsembly/assets/raw").rglob("*.png")), [])
+            self.assertIn('"state": "failed"', manifest.read_text()); self.assertNotIn("SECRET", manifest.read_text())
 
 
 class AssetPromptTestsContinued(unittest.TestCase):

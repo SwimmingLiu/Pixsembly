@@ -22,6 +22,14 @@ sys.modules[_SPEC.name] = _IMAGE
 _SPEC.loader.exec_module(_IMAGE)
 generate_raw = _IMAGE.generate_raw
 
+def _local_module(name: str, filename: str):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(filename))
+    module = importlib.util.module_from_spec(spec); assert spec.loader is not None
+    sys.modules[spec.name] = module; spec.loader.exec_module(module); return module
+
+_PLAN_CONTRACT = _local_module("pixsembly_asset_plan_contract", "plan_contract.py")
+_MANIFEST_CONTRACT = _local_module("pixsembly_asset_manifest_contract", "manifest_contract.py")
+
 SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 SHA = re.compile(r"^sha256:[0-9a-f]{64}$")
 
@@ -60,13 +68,10 @@ def confined(root: Path, relative: Any, prefix: tuple[str, ...]) -> Path:
 
 
 def validate_manifest(value: dict[str, Any]) -> None:
-    required = {"schema_version", "stage", "status", "mode", "revision", "inputs", "outputs", "approval", "errors", "created_by"}
-    if set(value) != required or value.get("schema_version") != "1.0" or value.get("stage") != "assets":
+    try: _MANIFEST_CONTRACT.validate_manifest(value)
+    except ValueError as exc: raise GenerationError(str(exc)) from None
+    if set(value) != set(_MANIFEST_CONTRACT.REQUIRED_MANIFEST_FIELDS) or value.get("schema_version") != "1.0" or value.get("stage") != "assets":
         raise GenerationError("asset manifest has unsupported envelope")
-    if value.get("mode") not in {"interactive", "automatic"} or value.get("status") not in {"awaiting_approval", "in_progress", "completed", "failed", "stale"}:
-        raise GenerationError("asset manifest has unsupported status or mode")
-    if not isinstance(value.get("revision"), int) or isinstance(value["revision"], bool) or value["revision"] < 1:
-        raise GenerationError("asset manifest revision must be positive")
     approval = value.get("approval")
     expected_approver = "user" if value.get("mode") == "interactive" else "automation"
     if (not isinstance(approval, dict) or approval.get("required") is not True
@@ -77,8 +82,8 @@ def validate_manifest(value: dict[str, Any]) -> None:
 
 
 def requests_for(root: Path, plan: dict[str, Any], manifest: dict[str, Any]) -> list[dict[str, Any]]:
-    if plan.get("schema_version") != "1.0" or plan.get("stage") != "assets" or not isinstance(plan.get("screens"), list):
-        raise GenerationError("unsupported assets plan")
+    try: _PLAN_CONTRACT.validate_plan(plan, root)
+    except _PLAN_CONTRACT.AssetPromptError as exc: raise GenerationError(str(exc)) from None
     prompt_records: dict[tuple[str, str], dict[str, Any]] = {}
     for item in manifest["outputs"]:
         if not isinstance(item, dict):
@@ -145,6 +150,9 @@ def atomic_manifest(path: Path, value: dict[str, Any]) -> None:
     temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     temporary.replace(path)
 
+def commit_final_manifest(path: Path, value: dict[str, Any]) -> None:
+    atomic_manifest(path, value)
+
 
 def preopen_destinations(jobs: list[dict[str, Any]]) -> list[int]:
     fds = []
@@ -210,14 +218,17 @@ def run(args: argparse.Namespace) -> int:
         old_manifest = manifest_path.read_bytes()
         try:
             for job, image, meta, value in staged:
-                os.replace(image, job["output"].name, dst_dir_fd=job["destination_fd"]); promoted.append(job["output"])
+                os.link(image, job["output"].name, dst_dir_fd=job["destination_fd"]); promoted.append(job["output"])
                 destination_meta = job["output"].with_suffix(".png.json")
-                os.replace(meta, destination_meta.name, dst_dir_fd=job["destination_fd"]); promoted.append(destination_meta)
+                try: os.link(meta, destination_meta.name, dst_dir_fd=job["destination_fd"])
+                except Exception:
+                    os.unlink(job["output"].name, dir_fd=job["destination_fd"]); promoted.pop(); raise
+                promoted.append(destination_meta)
                 manifest["outputs"] = [item for item in manifest["outputs"] if not (item.get("kind") == "asset_raw" and item.get("asset_id") == job["asset_id"])]
                 manifest["outputs"].append({"kind": "asset_raw", "status": "completed", "state": "generated_raw",
                     "screen_id": job["screen_id"], "asset_id": job["asset_id"], "path": job["output_rel"], "checksum": value["output_checksum"],
                     "provider": value["provider"], "model": value["model"], "attempts": value["attempts"]})
-            atomic_manifest(manifest_path, manifest)
+            commit_final_manifest(manifest_path, manifest)
         except Exception:
             for path in reversed(promoted):
                 path.unlink(missing_ok=True)
