@@ -275,9 +275,18 @@ class UiIrWriterTests(unittest.TestCase):
 
         markers = [
             "Validation correction: move the hero down 12px",
+            "Validation correction move the hero down 12px",
+            "Validation fix — increase the hero padding",
             "Visual diff fix: increase padding until the screenshot matches",
+            "Visual diff correction increase padding until the screenshot matches",
+            "Visual diff instructions for matching the reference",
+            "Correction instructions should be applied after extraction",
             "export default function Hero() { return <main className=\"hero\" />; }",
+            "React.createElement('main', { className: 'hero' })",
+            "const renderHero = () => buildHero()",
+            "let onClick = (event) => submit(event)",
             ".hero { position: absolute; color: red; }",
+            "color: red; position: absolute; display: grid;",
         ]
         for marker in markers:
             with self.subTest(marker=marker), tempfile.TemporaryDirectory() as directory:
@@ -288,6 +297,30 @@ class UiIrWriterTests(unittest.TestCase):
                 source.write_text(json.dumps(value), encoding="utf-8")
                 with self.assertRaisesRegex(module.UiIrError, "forbidden stage or code payload"):
                     module.write_ui_ir(root, source, design, plan, assets, "home")
+
+    def test_link_to_stat_competitor_replacement_is_not_adopted_or_deleted(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            destination = root / ".pixsembly/ui-ir/screens/home.json"
+            original_stat = module.os.stat
+            replaced = False
+
+            def replace_before_destination_stat(path, *args, **kwargs):
+                nonlocal replaced
+                if path == "home.json" and kwargs.get("dir_fd") is not None and not replaced:
+                    replaced = True
+                    os.unlink(path, dir_fd=kwargs["dir_fd"])
+                    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=kwargs["dir_fd"])
+                    os.write(fd, b"competitor")
+                    os.close(fd)
+                return original_stat(path, *args, **kwargs)
+
+            with mock.patch.object(module.os, "stat", side_effect=replace_before_destination_stat):
+                with self.assertRaisesRegex(module.UiIrError, "publication ownership conflict"):
+                    module.atomic_create(destination, {"schema_version": "1.0"})
+            self.assertEqual(destination.read_bytes(), b"competitor")
+            self.assertEqual(list(destination.parent.glob(".*.tmp")), [])
 
     def test_prepared_evidence_ids_equal_bound_asset_ids_exactly(self):
         module = load_module()

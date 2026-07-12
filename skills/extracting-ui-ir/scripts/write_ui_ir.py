@@ -40,11 +40,15 @@ FORBIDDEN_FIELD_PATTERNS = (
     re.compile(r"^(?:react|jsx|css|javascript|framework)_(?:code|source|payload)$"),
 )
 PAYLOAD_MARKERS = (
-    re.compile(r"\bvalidation\s+(?:correction|fix)\s*:", re.I),
-    re.compile(r"\bvisual\s+diff\b[^\n]{0,80}\b(?:correction|fix|instruction)s?\s*:", re.I),
+    re.compile(r"\bvalidation\s+(?:correction|fix)\b", re.I),
+    re.compile(r"\bvisual\s+diff\s+(?:correction|fix|instructions?)\b", re.I),
+    re.compile(r"\bcorrection\s+instructions?\b", re.I),
     re.compile(r"\b(?:import|export)\s+(?:default\s+)?(?:function|class|const)\b", re.I),
     re.compile(r"\bclassName\s*=|<\s*[A-Za-z][^>]*\/?>", re.I),
+    re.compile(r"\bReact\.createElement\s*\(", re.I),
+    re.compile(r"\b(?:const|let)\s+[A-Za-z_$][\w$]*\s*=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>", re.I),
     re.compile(r"(?:^|\s)[.#][A-Za-z_-][\w-]*\s*\{\s*[\w-]+\s*:\s*[^}]+\}", re.I),
+    re.compile(r"(?:^|\s)[\w-]+\s*:\s*[^;{}]+;\s*[\w-]+\s*:\s*[^;{}]+;", re.I),
 )
 
 
@@ -415,14 +419,18 @@ def atomic_create(path: Path, value: dict[str, Any]) -> None:
             os.close(existing)
             raise UiIrError(f"refusing to overwrite immutable UI IR: {path}")
         descriptor = os.open(temporary_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=current_fd)
+        temporary_stat = os.fstat(descriptor)
+        expected_identity = (temporary_stat.st_dev, temporary_stat.st_ino)
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
             json.dump(value, handle, ensure_ascii=False, indent=2, sort_keys=True)
             handle.write("\n")
             handle.flush()
             os.fsync(handle.fileno())
         os.link(temporary_name, path.name, src_dir_fd=current_fd, dst_dir_fd=current_fd, follow_symlinks=False)
+        promoted_identity = expected_identity
         promoted_stat = os.stat(path.name, dir_fd=current_fd, follow_symlinks=False)
-        promoted_identity = (promoted_stat.st_dev, promoted_stat.st_ino)
+        if (promoted_stat.st_dev, promoted_stat.st_ino) != expected_identity:
+            raise UiIrError("publication ownership conflict")
         os.unlink(temporary_name, dir_fd=current_fd)
         os.fsync(current_fd)
     except BaseException:

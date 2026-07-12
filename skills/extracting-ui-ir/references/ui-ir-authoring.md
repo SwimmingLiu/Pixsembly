@@ -31,3 +31,4 @@ An asset node carries its stable `asset_id`. Its binding repeats that ID, names 
 
 Describe what the confirmed mockup means. Do not add fields such as `framework_code`, `validation_corrections`, implementation notes, visual diff fixes, or speculative responsive repairs. Those belong to later validation and frontend stages.
 Ordinary visible prose may use words such as “fix”; the writer rejects only reserved stage fields and unmistakable embedded validation-correction, visual-diff instruction, React/JSX, or CSS source payloads.
+Code payload detection includes React element construction, JS/TS arrow declarations, and CSS rule/declaration blocks; these are implementation artifacts, not semantic UI IR content.
