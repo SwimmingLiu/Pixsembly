@@ -11,12 +11,22 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "skills" / "extracting-ui-ir" / "scripts" / "write_ui_ir.py"
+VALIDATOR_SCRIPT = ROOT / "skills" / "validating-ui-ir" / "scripts" / "validate_ui_ir.py"
 
 
 def load_module():
     spec = importlib.util.spec_from_file_location("write_ui_ir", SCRIPT)
     if spec is None or spec.loader is None:
         raise RuntimeError("could not load UI IR writer")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_validator():
+    spec = importlib.util.spec_from_file_location("validate_ui_ir", VALIDATOR_SCRIPT)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("could not load UI IR validator")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -504,6 +514,82 @@ class UiIrWriterTests(unittest.TestCase):
             ui_ir.symlink_to(outside, target_is_directory=True)
             with self.assertRaisesRegex(module.UiIrError, "output directory escapes project root"):
                 module.write_ui_ir(root, source, design, plan, assets, "home")
+            self.assertEqual(list(outside.iterdir()), [])
+
+class UiIrValidationTests(unittest.TestCase):
+    def write_ir(self, root: Path, value: dict | None = None) -> Path:
+        path = root / ".pixsembly/ui-ir/screens/home.json"
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps({"schema_version": "1.0", **(value or candidate())}), encoding="utf-8")
+        return path
+
+    def prepare_asset(self, root: Path, value: dict) -> None:
+        path = root / value["asset_bindings"][0]["prepared_path"]
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"prepared hero orb")
+        checksum = "sha256:" + __import__("hashlib").sha256(path.read_bytes()).hexdigest()
+        value["source_references"][1]["checksum"] = checksum
+
+    def test_reports_all_duplicate_token_and_missing_asset_errors_without_mutating_source(self):
+        module = load_validator()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); value = candidate()
+            value["component_tree"]["children"][1]["id"] = "hero"
+            value["component_tree"]["children"][0]["layout"]["padding"] = "$spacing.missing"
+            source = self.write_ir(root, value)
+            before = __import__("hashlib").sha256(source.read_bytes()).hexdigest()
+            report = json.loads(module.validate_ui_ir(root, source, "home").read_text(encoding="utf-8"))
+            after = __import__("hashlib").sha256(source.read_bytes()).hexdigest()
+        self.assertFalse(report["valid"]); self.assertEqual(before, after)
+        codes = {error["code"] for error in report["errors"]}
+        self.assertTrue({"duplicate_id", "missing_token", "asset_missing"}.issubset(codes))
+        self.assertTrue(all(set(error) == {"code", "message", "path", "retryable", "owner_stage"} for error in report["errors"]))
+        self.assertTrue(all(error["owner_stage"] == "extracting-ui-ir" for error in report["errors"]))
+
+    def test_valid_ir_writes_success_report_and_cli_semantics(self):
+        module = load_validator()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); value = candidate(); self.prepare_asset(root, value)
+            source = self.write_ir(root, value)
+            report = json.loads(module.validate_ui_ir(root, source, "home").read_text(encoding="utf-8"))
+            self.assertTrue(report["valid"]); self.assertEqual(report["errors"], [])
+            self.assertEqual(report["source_checksum"], "sha256:" + __import__("hashlib").sha256(source.read_bytes()).hexdigest())
+            self.assertEqual(module.cli_main(["--project-root", str(root), "--ui-ir", str(source), "--screen-id", "other"]), 1)
+
+    def test_aggregates_version_bounds_breakpoint_interaction_checksum_and_recursive_shape_errors(self):
+        module = load_validator()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); value = candidate(); self.prepare_asset(root, value)
+            value["schema_version"] = "2.0"; value["viewport"]["width"] = -1
+            value["breakpoints"] = [{"id": "desktop", "min_width": 768}, {"id": "mobile", "max_width": 767}]
+            value["interactions"] = [
+                {"id": "open", "event": "eval", "action": "launch", "target_id": "missing"},
+                {"id": "open", "event": "click", "action": "open", "target_id": "hero"},
+            ]
+            value["component_tree"]["children"][0]["children"][0]["style"] = {"color": "red"}
+            value["source_references"][1]["checksum"] = "sha256:" + "0" * 64
+            report = json.loads(module.validate_ui_ir(root, self.write_ir(root, value), "home").read_text(encoding="utf-8"))
+        codes = {error["code"] for error in report["errors"]}
+        self.assertTrue({"unsupported_schema_version", "invalid_bounds", "breakpoint_order", "duplicate_id",
+                         "invalid_interaction", "unknown_target", "closed_shape", "asset_checksum_mismatch"}.issubset(codes))
+
+    def test_refuses_overwrite_and_confines_input_and_output_symlinks(self):
+        module = load_validator()
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as outside_directory:
+            root = Path(directory); outside = Path(outside_directory)
+            value = candidate(); self.prepare_asset(root, value); source = self.write_ir(root, value)
+            module.validate_ui_ir(root, source, "home")
+            with self.assertRaisesRegex(module.ValidationError, "refusing to overwrite"):
+                module.validate_ui_ir(root, source, "home")
+            outside_ir = outside / "home.json"; outside_ir.write_text(json.dumps({"schema_version": "1.0", **value}), encoding="utf-8")
+            with self.assertRaisesRegex(module.ValidationError, "UI IR must be inside project root"):
+                module.validate_ui_ir(root, outside_ir, "other")
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as outside_directory:
+            root = Path(directory); outside = Path(outside_directory)
+            value = candidate(); self.prepare_asset(root, value); source = self.write_ir(root, value)
+            (root / ".pixsembly/ui-ir/validation").symlink_to(outside, target_is_directory=True)
+            with self.assertRaisesRegex(module.ValidationError, "output directory escapes project root"):
+                module.validate_ui_ir(root, source, "home")
             self.assertEqual(list(outside.iterdir()), [])
 
 
