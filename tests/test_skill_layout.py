@@ -23,7 +23,7 @@ class SkillLayoutTests(unittest.TestCase):
     def test_artifact_schemas_require_the_approved_top_level_contracts(self):
         expected = {
             "design-brief": {"schema_version", "project", "screens", "mode", "references"},
-            "assets-plan": {"stage", "status", "review_round", "project_name", "screens"},
+            "assets-plan": {"schema_version", "stage", "status", "review_round", "project_name", "screens"},
             "ui-ir": {
                 "schema_version", "project", "screen", "viewport", "breakpoints",
                 "design_tokens", "component_tree", "asset_bindings", "interactions",
@@ -42,6 +42,11 @@ class SkillLayoutTests(unittest.TestCase):
         self.assertEqual(set(approval["required"]), {"required", "status", "approved_by"})
         self.assertIs(approval["additionalProperties"], False)
         self.assertIn("allOf", schema)
+
+    def test_assets_plan_schema_requires_supported_schema_version(self):
+        schema = json.loads((ROOT / "schemas/assets-plan.schema.json").read_text(encoding="utf-8"))
+        self.assertIn("schema_version", schema["required"])
+        self.assertEqual(schema["properties"]["schema_version"], {"const": "1.0"})
 
 
 if __name__ == "__main__":

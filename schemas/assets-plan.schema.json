@@ -3,8 +3,9 @@
   "$id": "https://pixsembly.dev/schemas/assets-plan.schema.json",
   "title": "Pixsembly Assets Plan",
   "type": "object",
-  "required": ["stage", "status", "review_round", "project_name", "screens"],
+  "required": ["schema_version", "stage", "status", "review_round", "project_name", "screens"],
   "properties": {
+    "schema_version": {"const": "1.0"},
     "stage": {"const": "assets"},
     "status": {"type": "string"},
     "review_round": {"type": "integer", "minimum": 1},

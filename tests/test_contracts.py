@@ -86,6 +86,21 @@ class ContractTests(unittest.TestCase):
         candidate["approval"]["approved_by"] = "automation"
         validate_manifest(candidate)
 
+    def test_every_automatic_manifest_requires_automation_approver(self):
+        for required, status in ((False, "not_required"), (True, "pending")):
+            with self.subTest(status=status):
+                candidate = manifest()
+                candidate["mode"] = "automatic"
+                candidate["approval"] = {
+                    "required": required,
+                    "status": status,
+                    "approved_by": None,
+                }
+                with self.assertRaises(ValueError):
+                    validate_manifest(candidate)
+                candidate["approval"]["approved_by"] = "automation"
+                validate_manifest(candidate)
+
     def test_transition_returns_a_new_incremented_manifest(self):
         original = manifest()
         transitioned = transition_manifest(original, "running")

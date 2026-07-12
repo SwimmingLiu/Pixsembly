@@ -23,11 +23,11 @@
       "allOf": [
         {
           "if": {"properties": {"required": {"const": false}}, "required": ["required"]},
-          "then": {"properties": {"status": {"const": "not_required"}, "approved_by": {"type": "null"}}}
+          "then": {"properties": {"status": {"const": "not_required"}}}
         },
         {
           "if": {"properties": {"status": {"const": "pending"}}, "required": ["status"]},
-          "then": {"properties": {"required": {"const": true}, "approved_by": {"type": "null"}}}
+          "then": {"properties": {"required": {"const": true}}}
         },
         {
           "if": {"properties": {"status": {"const": "approved"}}, "required": ["status"]},
@@ -44,11 +44,22 @@
       "if": {
         "properties": {
           "mode": {"const": "automatic"},
-          "approval": {"properties": {"status": {"const": "approved"}}, "required": ["status"]}
+          "approval": {"type": "object"}
         },
         "required": ["mode", "approval"]
       },
       "then": {"properties": {"approval": {"properties": {"approved_by": {"const": "automation"}}}}}
+    },
+    {
+      "if": {"properties": {"mode": {"const": "interactive"}}, "required": ["mode"]},
+      "then": {
+        "properties": {
+          "approval": {
+            "if": {"properties": {"status": {"enum": ["not_required", "pending"]}}, "required": ["status"]},
+            "then": {"properties": {"approved_by": {"type": "null"}}}
+          }
+        }
+      }
     }
   ],
   "additionalProperties": false
