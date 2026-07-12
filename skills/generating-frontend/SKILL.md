@@ -25,7 +25,7 @@ Generate semantic, responsive source from validated UI IR while preserving frame
 | React and Vue both detected | Stop and request one explicit choice |
 | Empty target | Generate static HTML |
 | Non-empty unknown target | Stop; never assume HTML |
-| Existing Pixsembly output differs | Regenerate and report updated path |
+| Exact leading Pixsembly ownership header | Regenerate and report updated path |
 | Existing unowned file differs | Report conflict; preserve it |
 
 See [references/adapter-contract.md](references/adapter-contract.md) for output paths and correction shape.
@@ -36,3 +36,4 @@ See [references/adapter-contract.md](references/adapter-contract.md) for output 
 - Treating normal flow or grid components as absolutely positioned. Absolute positioning is reserved for explicitly layered IR assets.
 - Copying mockup crops instead of using `asset_bindings[].prepared_path`.
 - Editing validated IR to satisfy corrections; corrections are a separate overlay.
+- Treating marker text anywhere in a file as ownership; only the exact file-type-specific leading header counts.
