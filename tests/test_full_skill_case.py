@@ -79,6 +79,22 @@ class FullSkillCaseTests(unittest.TestCase):
             "-c", "import socket; socket.create_connection(('2001:4860:4860::8888',443),.2)"], text=True, capture_output=True)
         self.assertNotEqual(result.returncode, 0); self.assertIn("Operation not permitted", result.stderr)
 
+    def test_chrome_resource_contexts_cleanup_after_injected_failures(self):
+        spec = importlib.util.spec_from_file_location("case_runner_resources", RUNNER)
+        runner = importlib.util.module_from_spec(spec); assert spec.loader is not None; spec.loader.exec_module(runner)
+        for stage in ("capture", "audit", "compare"):
+            with self.subTest(stage=stage):
+                proxy = None
+                with self.assertRaisesRegex(RuntimeError, f"injected {stage}"):
+                    with runner.deny_proxy() as resource:
+                        proxy = resource
+                        with runner.chrome_profile(resource.address) as chrome:
+                            profile = Path(chrome["PIXSEMBLY_CHROME_PROFILE"])
+                            self.assertTrue(profile.is_dir())
+                            raise RuntimeError(f"injected {stage}")
+                self.assertFalse(profile.exists())
+                self.assertEqual(proxy.server.socket.fileno(), -1)
+
     @unittest.skipUnless(Path("/tmp").exists(), "requires /tmp")
     def test_trusted_tmp_alias_is_accepted_but_other_symlink_ancestors_are_rejected(self):
         output = Path(f"/tmp/pixsembly-aurora-case-{os.getpid()}")
@@ -107,6 +123,8 @@ class FullSkillCaseTests(unittest.TestCase):
             self.assertEqual(list(victim.iterdir()), [])
 
     def test_authentic_case_has_command_provenance_and_independently_valid_artifacts(self):
+        spec = importlib.util.spec_from_file_location("case_runner_authentic", RUNNER)
+        runner = importlib.util.module_from_spec(spec); assert spec.loader is not None; spec.loader.exec_module(runner)
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory).resolve() / "case"
             result, report = self.run_case(output)
@@ -147,6 +165,21 @@ class FullSkillCaseTests(unittest.TestCase):
             self.assertEqual(report["network_accounting"]["successful_external_connections"], 0)
             for attempt in report["network_accounting"]["blocked_external_attempts"]:
                 self.assertLess(attempt["net_error"], 0)
+            self.assertEqual(report["skills_verified"], 11)
+            self.assertEqual(report["status"], "passed")
+            frontend_manifest = json.loads((output / ".pixsembly/frontend/manifest.json").read_text())
+            manifest_paths = {".pixsembly/" + item["path"] for item in frontend_manifest["outputs"]}
+            frontend_ledger = next(entry for entry in report["ledger"] if entry["skill"] == "generating-frontend")
+            self.assertEqual(len(frontend_ledger["commands"]), 3)
+            for command in frontend_ledger["commands"]:
+                snap_paths = {item["path"] for item in command["produced"] if item["path"].startswith(".pixsembly/frontend/generated/")}
+                self.assertEqual(snap_paths, manifest_paths)
+            broken = json.loads(json.dumps(report)); broken["ledger"] = broken["ledger"][:-1]
+            with self.assertRaises(RuntimeError): runner.validate_case_report(output, broken)
+            self.assertNotEqual(broken["status"], "passed")
+            broken = json.loads(json.dumps(report)); broken["provider_accounting"]["provider_calls_total"] = 3
+            with self.assertRaises(RuntimeError): runner.validate_case_report(output, broken)
+            self.assertNotEqual(broken["status"], "passed")
             self.assertEqual(json.loads((output / ".pixsembly/design/manifest.json").read_text())["approval"]["approved_by"], "user")
             self.assertEqual(json.loads((output / ".pixsembly/assets/manifest.json").read_text())["approval"]["approved_by"], "automation")
             contract_spec = importlib.util.spec_from_file_location("case_contracts", ROOT / "scripts/pixsembly_contracts.py")

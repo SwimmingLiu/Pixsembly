@@ -15,6 +15,8 @@
 - Runner inputs have a separate orchestration ledger; every specialist ledger claim includes command, exit code, an explicit canonical expected-output set, and an immediate checksum-valid snapshot of changed owner outputs only.
 - Output setup uses held no-follow directory descriptors, accepts only a nonexistent or empty real directory, permits only the verified root-owned macOS `/tmp -> private/tmp` alias, rejects other symlink ancestors and all nonempty directories, and never recursively deletes output.
 - Chrome runs behind a loopback deny proxy under an OS network sandbox. The report claims zero successful external connections and explicitly records all OS-blocked attempts and negative errors from the real netlog.
+- Chrome's sandbox permits general `network-bind` for its local Unix process-singleton socket, while non-loopback outbound connections remain denied. Therefore the invariant is precisely zero successful non-loopback outbound connections, not zero non-loopback socket operations.
+- Derive `skills_verified` from the exact canonical non-orchestration ledger set and publish `status: passed` only after manifest/checksum, provider, network, pixel, UI, frontend, visual, stop, and provenance validators all succeed.
 - Provider accounting is derived from traffic: exactly two calls total (one mockup and one asset), with zero calls on asset resume.
 
 ---

@@ -12,6 +12,9 @@ import stat
 import socketserver
 import threading
 import tempfile
+from contextlib import contextmanager
+from types import SimpleNamespace
+from PIL import Image
 import shutil
 import subprocess
 import sys
@@ -119,12 +122,13 @@ class Workflow:
         self.ledger = {skill: {"skill": skill, "commands": [], "artifacts": []} for skill in ("orchestration-input", *SKILLS)
         }
 
-    def snapshot_paths(self, paths: list[Path]) -> list[dict[str, object]]:
+    def snapshot_paths(self, paths: list[Path], force: set[str] | None = None) -> list[dict[str, object]]:
         self.sequence += 1; produced = []
+        force = force or set()
         for path in paths:
             if not path.is_file(): continue
             relative = path.relative_to(self.root).as_posix(); checksum = sha(path)
-            if self.state.get(relative) == checksum: continue
+            if self.state.get(relative) == checksum and relative not in force: continue
             snapshot = self.root / ".pixsembly-audit" / f"{self.sequence:04d}" / relative
             snapshot.parent.mkdir(parents=True, exist_ok=True); shutil.copyfile(path, snapshot)
             revision = None
@@ -139,13 +143,15 @@ class Workflow:
     def orchestration(self, paths: list[Path]) -> None:
         self.ledger["orchestration-input"]["artifacts"].extend(self.snapshot_paths(paths))
 
-    def command(self, skill: str, argv: list[object], expected: list[Path], *, cwd: Path | None = None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    def command(self, skill: str, argv: list[object], expected: list[Path], *, force_snapshot: list[Path] | None = None,
+                cwd: Path | None = None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         command = [str(item) for item in argv]
         process_env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT / "tests/fakes"), *sys.path]), **(env or {})}
         result = subprocess.run(command, cwd=cwd, env=process_env, text=True, capture_output=True)
         logged = list(command)
         if "--api-key" in logged: logged[logged.index("--api-key") + 1] = "******"
-        produced = self.snapshot_paths(expected)
+        forced = {path.relative_to(self.root).as_posix() for path in (force_snapshot or [])}
+        produced = self.snapshot_paths(expected, forced)
         self.ledger[skill]["commands"].append({"argv": logged, "exit_code": result.returncode, "produced": produced,
                                                 "stdout_sha256": hashlib.sha256(result.stdout.encode()).hexdigest(),
                                                 "stderr_sha256": hashlib.sha256(result.stderr.encode()).hexdigest()})
@@ -184,6 +190,85 @@ def start_deny_proxy() -> tuple[socketserver.TCPServer, str, list[str]]:
     server.daemon_threads = True
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, f"127.0.0.1:{server.server_address[1]}", attempts
+
+
+@contextmanager
+def deny_proxy():
+    server, address, attempts = start_deny_proxy()
+    resource = SimpleNamespace(server=server, address=address, attempts=attempts)
+    try: yield resource
+    finally:
+        server.shutdown(); server.server_close()
+
+
+@contextmanager
+def chrome_profile(proxy_address: str):
+    profile = Path(tempfile.mkdtemp(prefix="pixsembly-chrome-profile-"))
+    try:
+        yield {"PIXSEMBLY_CHROME": chrome_path(), "PIXSEMBLY_PROXY_SERVER": proxy_address,
+               "PIXSEMBLY_CHROME_PROFILE": str(profile), "PIXSEMBLY_SANDBOX_PROFILE": CHROME_SANDBOX_PROFILE}
+    finally: shutil.rmtree(profile, ignore_errors=True)
+
+
+def validate_case_report(root: Path, report: dict[str, object]) -> int:
+    report["status"] = "failed"; report["skills_verified"] = 0
+    ledger = report.get("ledger")
+    if not isinstance(ledger, list): raise RuntimeError("missing provenance ledger")
+    skill_names = {entry.get("skill") for entry in ledger if isinstance(entry, dict) and entry.get("skill") != "orchestration-input"}
+    if skill_names != set(SKILLS): raise RuntimeError("ledger does not contain the exact canonical skill set")
+    forbidden = {"requirement.json", "candidates.json", "shift-input.json", "ui-ir-candidate.json", SENTINEL}
+    for entry in ledger:
+        if not isinstance(entry, dict): raise RuntimeError("invalid ledger entry")
+        for command in entry.get("commands", []):
+            if command.get("exit_code") != 0: raise RuntimeError("failed owner command in ledger")
+            for produced in command.get("produced", []):
+                if entry.get("skill") != "orchestration-input" and produced.get("path") in forbidden:
+                    raise RuntimeError("orchestration input attributed to specialist")
+                snapshot = root / produced["snapshot_path"]
+                if not snapshot.is_file() or sha(snapshot) != produced.get("snapshot_checksum"):
+                    raise RuntimeError("invalid command snapshot")
+        for artifact in entry.get("artifacts", []):
+            path = root / artifact["path"]
+            if not path.is_file() or sha(path) != artifact.get("checksum"): raise RuntimeError("invalid ledger artifact")
+    expected_provider = {"provider_calls_total": 2, "asset_provider_calls": 1,
+                         "mockup_provider_calls": 1, "resume_provider_calls": 0}
+    if report.get("provider_accounting") != expected_provider: raise RuntimeError("provider accounting invariant failed")
+    network = report.get("network_accounting", {})
+    if network.get("sandbox_enforced") is not True or network.get("successful_external_connections") != 0:
+        raise RuntimeError("network confinement invariant failed")
+    if any(item.get("net_error", 0) >= 0 for item in network.get("blocked_external_attempts", [])):
+        raise RuntimeError("unblocked external attempt")
+    contract_spec = importlib.util.spec_from_file_location("case_contracts", ROOT / "scripts/pixsembly_contracts.py")
+    contracts = importlib.util.module_from_spec(contract_spec); assert contract_spec.loader is not None; contract_spec.loader.exec_module(contracts)
+    for manifest_path in root.glob(".pixsembly/*/manifest.json"):
+        manifest = json.loads(manifest_path.read_text()); contracts.validate_manifest(manifest)
+        for item in manifest.get("outputs", []):
+            if not isinstance(item, dict) or "path" not in item: continue
+            path = root / ".pixsembly" / item["path"]
+            if not path.is_file(): raise RuntimeError("manifest output missing")
+            checksum = item.get("checksum", item.get("sha256")); digest = sha(path)
+            if checksum not in (digest, digest.removeprefix("sha256:")):
+                raise RuntimeError("manifest output checksum invariant failed")
+    if not json.loads((root / ".pixsembly/ui-ir/validation/home.json").read_text()).get("valid"):
+        raise RuntimeError("UI validation invariant failed")
+    frontend = json.loads((root / ".pixsembly/frontend/manifest.json").read_text())
+    frontend_paths = {".pixsembly/" + item["path"] for item in frontend["outputs"]}
+    frontend_entry = next(entry for entry in ledger if entry.get("skill") == "generating-frontend")
+    for command in frontend_entry["commands"]:
+        snapshots = {item["path"] for item in command["produced"] if item["path"].startswith(".pixsembly/frontend/generated/")}
+        if snapshots != frontend_paths: raise RuntimeError("frontend manifest outputs were not snapshotted immediately")
+    prepared = Image.open(root / ".pixsembly/assets/prepared/home/aurora-hero.png").convert("RGBA")
+    pixels = list(prepared.get_flattened_data())
+    if min(pixel[3] for pixel in pixels) != 0 or not any(pixel[:3] == (0, 255, 0) and pixel[3] == 255 for pixel in pixels):
+        raise RuntimeError("prepared pixel invariant failed")
+    scores = report.get("visual_scores")
+    if not isinstance(scores, list) or len(scores) != 3 or scores[0] != 1.0 or not all(score < 1.0 for score in scores[1:]):
+        raise RuntimeError("visual comparison invariant failed")
+    stop = report.get("stop", {})
+    if stop.get("reason") != "max_iterations" or len(stop.get("history", [])) != 2:
+        raise RuntimeError("verification stop invariant failed")
+    report["skills_verified"] = len(skill_names); report["status"] = "passed"
+    return len(skill_names)
 
 
 def main() -> int:
@@ -248,47 +333,47 @@ def main() -> int:
 
     frontend_script = script("skills/generating-frontend/scripts/generate_frontend.py")
     index = out / "index.html"; frontend_manifest = out / ".pixsembly/frontend/manifest.json"
-    frontend_outputs = [index, out / "styles.css", frontend_manifest, out / ".pixsembly/frontend/generation-report.json",
-                        out / ".pixsembly/frontend/evidence/index.html", out / ".pixsembly/frontend/evidence/styles.css"]
-    flow.command("generating-frontend", [py, frontend_script, ui_ir, out, "--adapter", "html"], frontend_outputs)
+    frontend_generated = [out / ".pixsembly/frontend/generated/index.html",
+                          out / ".pixsembly/frontend/generated/src/styles/pixsembly.css"]
+    frontend_outputs = [index, out / "src/styles/pixsembly.css", frontend_manifest,
+                        out / ".pixsembly/frontend/generation-report.json",
+                        *frontend_generated]
+    flow.command("generating-frontend", [py, frontend_script, ui_ir, out, "--adapter", "html"], frontend_outputs,
+                 force_snapshot=frontend_generated)
     flow.artifact("generating-frontend", index); flow.artifact("generating-frontend", frontend_manifest)
     capture = script("skills/verifying-visual-fidelity/scripts/capture_page.sh"); compare = script("skills/verifying-visual-fidelity/scripts/compare_mockup.py")
-    deny_proxy, proxy_address, proxy_attempts = start_deny_proxy()
     if not Path("/usr/bin/sandbox-exec").is_file(): raise RuntimeError("Chrome network confinement requires /usr/bin/sandbox-exec")
     blocked_external_attempts: list[dict[str, object]] = []; audited_proxy_attempts = 0
-    chrome_profile = Path(tempfile.mkdtemp(prefix="pixsembly-chrome-profile-"))
-    chrome_env = {"PIXSEMBLY_CHROME": chrome_path(), "PIXSEMBLY_PROXY_SERVER": proxy_address,
-                  "PIXSEMBLY_CHROME_PROFILE": str(chrome_profile),
-                  "PIXSEMBLY_SANDBOX_PROFILE": CHROME_SANDBOX_PROFILE}; runs = out / ".pixsembly/verification/runs"
-    baseline_png = runs / "render/candidate.png"
-    baseline_netlog = out / ".pixsembly/verification/baseline-netlog.json"
-    flow.command("verifying-visual-fidelity", [capture, index.as_uri(), "800x600", baseline_png], [baseline_png, baseline_netlog], cwd=out, env={**chrome_env, "PIXSEMBLY_NETLOG": str(baseline_netlog)})
-    blocked_external_attempts.extend(audit_chrome_netlog(json.loads(baseline_netlog.read_text(encoding="utf-8"))))
-    blocked_external_attempts.extend({"address": attempt, "net_error": -403, "blocked_by": "loopback_deny_proxy"} for attempt in proxy_attempts[audited_proxy_attempts:]); audited_proxy_attempts = len(proxy_attempts)
+    runs = out / ".pixsembly/verification/runs"; baseline_png = runs / "render/candidate.png"
     verification_manifest = out / ".pixsembly/verification/manifest.json"
     def comparison_outputs(name: str) -> list[Path]:
         return [runs / name / leaf for leaf in ("report.json", "diff.png", "candidate.png", "corrections.json", "heatmap.png")] + [verification_manifest]
-    flow.command("verifying-visual-fidelity", [py, compare, mockup, baseline_png, "--output-dir", runs / "baseline"], comparison_outputs("baseline"), cwd=out)
-    shift_input = out / "shift-input.json"; shift_input.write_text('{"styles":{"aurora-home":{"transform":"translateX(24px)"}}}\n')
-    flow.orchestration([shift_input])
-    flow.command("generating-frontend", [py, frontend_script, ui_ir, out, "--adapter", "html", "--corrections", shift_input, "--overwrite"], frontend_outputs)
-    shifted_png = runs / "shifted-render/candidate.png"
-    shifted_netlog = out / ".pixsembly/verification/shifted-netlog.json"
-    flow.command("verifying-visual-fidelity", [capture, index.as_uri(), "800x600", shifted_png], [shifted_png, shifted_netlog], cwd=out, env={**chrome_env, "PIXSEMBLY_NETLOG": str(shifted_netlog)})
-    blocked_external_attempts.extend(audit_chrome_netlog(json.loads(shifted_netlog.read_text(encoding="utf-8"))))
-    blocked_external_attempts.extend({"address": attempt, "net_error": -403, "blocked_by": "loopback_deny_proxy"} for attempt in proxy_attempts[audited_proxy_attempts:]); audited_proxy_attempts = len(proxy_attempts)
-    flow.command("verifying-visual-fidelity", [py, compare, mockup, shifted_png, "--output-dir", runs / "shift"], comparison_outputs("shift"), cwd=out)
-    correction_route = flow.command("using-pixsembly", [py, script("skills/using-pixsembly/scripts/pixsembly_state.py"), "next", out], [])
-    correction_file = out / json.loads(correction_route.stdout)["correction_file"]
-    flow.command("generating-frontend", [py, frontend_script, ui_ir, out, "--adapter", "html", "--corrections", correction_file, "--overwrite"], frontend_outputs)
-    corrected_png = runs / "corrected-render/candidate.png"
-    corrected_netlog = out / ".pixsembly/verification/corrected-netlog.json"
-    flow.command("verifying-visual-fidelity", [capture, index.as_uri(), "800x600", corrected_png], [corrected_png, corrected_netlog], cwd=out, env={**chrome_env, "PIXSEMBLY_NETLOG": str(corrected_netlog)})
-    blocked_external_attempts.extend(audit_chrome_netlog(json.loads(corrected_netlog.read_text(encoding="utf-8"))))
-    blocked_external_attempts.extend({"address": attempt, "net_error": -403, "blocked_by": "loopback_deny_proxy"} for attempt in proxy_attempts[audited_proxy_attempts:])
-    deny_proxy.shutdown(); deny_proxy.server_close()
-    shutil.rmtree(chrome_profile)
-    flow.command("verifying-visual-fidelity", [py, compare, mockup, corrected_png, "--output-dir", runs / "corrected"], comparison_outputs("corrected"), cwd=out)
+    with deny_proxy() as proxy:
+        def capture_and_audit(png: Path, netlog: Path) -> None:
+            nonlocal audited_proxy_attempts
+            with chrome_profile(proxy.address) as chrome_env:
+                flow.command("verifying-visual-fidelity", [capture, index.as_uri(), "800x600", png], [png, netlog], cwd=out,
+                             env={**chrome_env, "PIXSEMBLY_NETLOG": str(netlog)})
+                blocked_external_attempts.extend(audit_chrome_netlog(json.loads(netlog.read_text(encoding="utf-8"))))
+            blocked_external_attempts.extend({"address": attempt, "net_error": -403, "blocked_by": "loopback_deny_proxy"}
+                                             for attempt in proxy.attempts[audited_proxy_attempts:])
+            audited_proxy_attempts = len(proxy.attempts)
+        capture_and_audit(baseline_png, out / ".pixsembly/verification/baseline-netlog.json")
+        flow.command("verifying-visual-fidelity", [py, compare, mockup, baseline_png, "--output-dir", runs / "baseline"], comparison_outputs("baseline"), cwd=out)
+        shift_input = out / "shift-input.json"; shift_input.write_text('{"styles":{"aurora-home":{"transform":"translateX(24px)"}}}\n')
+        flow.orchestration([shift_input])
+        flow.command("generating-frontend", [py, frontend_script, ui_ir, out, "--adapter", "html", "--corrections", shift_input, "--overwrite"], frontend_outputs,
+                     force_snapshot=frontend_generated)
+        shifted_png = runs / "shifted-render/candidate.png"
+        capture_and_audit(shifted_png, out / ".pixsembly/verification/shifted-netlog.json")
+        flow.command("verifying-visual-fidelity", [py, compare, mockup, shifted_png, "--output-dir", runs / "shift"], comparison_outputs("shift"), cwd=out)
+        correction_route = flow.command("using-pixsembly", [py, script("skills/using-pixsembly/scripts/pixsembly_state.py"), "next", out], [])
+        correction_file = out / json.loads(correction_route.stdout)["correction_file"]
+        flow.command("generating-frontend", [py, frontend_script, ui_ir, out, "--adapter", "html", "--corrections", correction_file, "--overwrite"], frontend_outputs,
+                     force_snapshot=frontend_generated)
+        corrected_png = runs / "corrected-render/candidate.png"
+        capture_and_audit(corrected_png, out / ".pixsembly/verification/corrected-netlog.json")
+        flow.command("verifying-visual-fidelity", [py, compare, mockup, corrected_png, "--output-dir", runs / "corrected"], comparison_outputs("corrected"), cwd=out)
     stop_path = out / ".pixsembly/verification/loop-decision.json"
     flow.command("verifying-visual-fidelity", [py, script("skills/verifying-visual-fidelity/scripts/verification_loop.py"),
         "--report", runs / "shift/report.json", "--report", runs / "corrected/report.json", "--max-iterations", "2", "--threshold", "1.0", "--output", stop_path], [stop_path])
@@ -306,6 +391,7 @@ def main() -> int:
                                      "blocked_external_attempts": blocked_external_attempts},
               "visual_scores": [json.loads((runs / name / "report.json").read_text())["score"] for name in ("baseline", "shift", "corrected")],
               "stop": json.loads(stop_path.read_text())}
+    validate_case_report(out, report)
     (out / "case-report.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     print(json.dumps(report, indent=2)); return 0
 
