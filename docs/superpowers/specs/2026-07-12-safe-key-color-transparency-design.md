@@ -18,10 +18,11 @@ Introduce a versioned, immutable background contract for each confirmed transpar
 Canonical path:
 
 ```text
-.pixsembly/assets/background-contracts/<screen-id>/<asset-id>.json
+.pixsembly/assets/background-contracts/<screen-id>/<asset-id>.r<revision>.json
 ```
 
 The contract is owned by `writing-asset-prompts`, consumed read-only by `generating-image-assets` and `preparing-transparent-assets`, and linked by checksum from their output metadata.
+Selection changes create a new positive revision; retry authority binds the failed revision and a distinct approved next revision, candidate, prompt, and contract checksum.
 
 ## Skill boundaries
 
@@ -61,6 +62,7 @@ The public schema is closed and versioned. A representative contract is:
 ```json
 {
   "schema_version": "1.0",
+  "revision": 1,
   "screen_id": "dashboard",
   "asset_id": "glass-orb",
   "mode": "key_color",

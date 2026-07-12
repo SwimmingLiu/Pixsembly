@@ -35,6 +35,14 @@ class AssetPromptError(RuntimeError):
     pass
 
 
+def _write_all(fd: int, content: bytes) -> None:
+    view=memoryview(content)
+    while view:
+        written=os.write(fd,view)
+        if written <= 0: raise OSError("short write made no progress")
+        view=view[written:]
+
+
 def _regular_bytes(path: Path) -> tuple[bytes, tuple[int, int]]:
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags)
@@ -104,7 +112,7 @@ def atomic_write(path: Path, content: str, context: dict[str, Any]) -> None:
     temporary = f".{path.name}.tmp"
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent_fd)
     try:
-        os.write(fd, content.encode("utf-8")); os.fsync(fd)
+        _write_all(fd, content.encode("utf-8")); os.fsync(fd)
     finally:
         os.close(fd)
     try:
@@ -140,7 +148,7 @@ def restore_bytes(path: Path, content: bytes, context: dict[str, Any]) -> None:
         return
     temporary = f".{path.name}.rollback"
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent_fd)
-    try: os.write(fd, content); os.fsync(fd)
+    try: _write_all(fd, content); os.fsync(fd)
     finally: os.close(fd)
     os.replace(temporary, path.name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
 
@@ -172,9 +180,11 @@ def _open_directory_chain(base_fd: int, base_path: Path, parts: tuple[str, ...],
 
 
 def validate_background_contract(contract: dict[str, Any]) -> None:
-    required = {"schema_version", "screen_id", "asset_id", "mode", "selected_color", "threshold_delta_e", "feather_delta_e", "edge_contract", "padding", "despill", "material_risks", "candidates", "reference_crop", "reference_checksum", "prompt_path", "prompt_checksum"}
+    required = {"schema_version", "revision", "screen_id", "asset_id", "mode", "selected_color", "threshold_delta_e", "feather_delta_e", "edge_contract", "padding", "despill", "material_risks", "candidates", "reference_crop", "reference_checksum", "prompt_path", "prompt_checksum"}
     if set(contract) != required or contract.get("schema_version") != "1.0" or contract.get("mode") != "key_color":
         raise AssetPromptError("background contract has unsupported fields")
+    if not isinstance(contract.get("revision"), int) or isinstance(contract["revision"], bool) or contract["revision"] < 1:
+        raise AssetPromptError("background contract revision is invalid")
     candidates = contract.get("candidates")
     if not isinstance(candidates, list) or len(candidates) != 6:
         raise AssetPromptError("background contract requires six candidates")
@@ -207,7 +217,7 @@ def validate_background_contract(contract: dict[str, Any]) -> None:
     screen_id,asset_id=contract.get("screen_id"),contract.get("asset_id")
     if not isinstance(screen_id,str) or not SAFE_SLUG.fullmatch(screen_id) or not isinstance(asset_id,str) or not SAFE_SLUG.fullmatch(asset_id):
         raise AssetPromptError("background contract identity is invalid")
-    if contract.get("reference_crop") != f"assets/refs/{screen_id}/{asset_id}-crop.png" or contract.get("prompt_path") != f"assets/prompts/{screen_id}/{asset_id}.md":
+    if contract.get("reference_crop") != f"assets/refs/{screen_id}/{asset_id}-crop.png" or contract.get("prompt_path") != f"assets/prompts/{screen_id}/{asset_id}.r{contract['revision']}.md":
         raise AssetPromptError("background contract paths are invalid")
     if any(not isinstance(contract.get(field),str) or not CHECKSUM.fullmatch(contract[field]) for field in ("reference_checksum","prompt_checksum")):
         raise AssetPromptError("background contract checksums are invalid")
@@ -418,13 +428,14 @@ def _write_prompts_open(root: Path, assets_dir: Path, assets_fd: int, context: d
                 raise AssetPromptError(f"no_safe_key_color: {screen_id}/{asset['id']}")
             key_color = selection["selected_color"]
         content = render_prompt(asset, screen_id, template_dir, key_color)
-        relative = Path("assets/prompts") / screen_id / f"{asset['id']}.md"
-        destination = assets_dir / "prompts" / screen_id / f"{asset['id']}.md"
+        revision = 1
+        relative = Path("assets/prompts") / screen_id / f"{asset['id']}.r{revision}.md"
+        destination = assets_dir / "prompts" / screen_id / f"{asset['id']}.r{revision}.md"
         record = {"kind": "asset_prompt", "status": "completed", "screen_id": screen_id, "asset_id": asset["id"], "path": relative.as_posix(), "checksum": sha256_text(content)}
         if not opaque:
-            contract_destination = assets_dir / "background-contracts" / screen_id / f"{asset['id']}.json"
+            contract_destination = assets_dir / "background-contracts" / screen_id / f"{asset['id']}.r{revision}.json"
             contract = {
-                "schema_version": "1.0", "screen_id": screen_id, "asset_id": asset["id"], "mode": "key_color",
+                "schema_version": "1.0", "revision": revision, "screen_id": screen_id, "asset_id": asset["id"], "mode": "key_color",
                 "selected_color": key_color, "threshold_delta_e": 18.0, "feather_delta_e": 8.0,
                 "edge_contract": 1, "padding": 8, "despill": True,
                 "material_risks": list(asset.get("material_risks", [])), "candidates": selection["candidates"],
@@ -445,7 +456,7 @@ def _write_prompts_open(root: Path, assets_dir: Path, assets_fd: int, context: d
     for _, _, _, destination, content in rendered:
         if destination is not None and content is not None:
             contract_records.append({"kind": "background_contract", "status": "completed", "screen_id": destination.parent.name,
-                                     "asset_id": destination.stem, "path": f"assets/background-contracts/{destination.parent.name}/{destination.name}",
+                                     "asset_id": destination.name.split(".r", 1)[0], "revision": int(destination.stem.rsplit(".r", 1)[1]), "path": f"assets/background-contracts/{destination.parent.name}/{destination.name}",
                                      "checksum": sha256_text(content)})
     retained = [item for item in manifest["outputs"] if item["kind"] not in {"asset_prompt", "background_contract"}]
     updated = dict(manifest)
@@ -476,7 +487,7 @@ def _write_prompts_open(root: Path, assets_dir: Path, assets_fd: int, context: d
                 staged_name = f"{stage_index}{suffix}"
                 stage_index += 1
                 fd = os.open(staged_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=transaction_fd)
-                try: os.write(fd, expected.encode("utf-8")); os.fsync(fd)
+                try: _write_all(fd, expected.encode("utf-8")); os.fsync(fd)
                 finally: os.close(fd)
                 staged.append((staged_name, artifact))
         for staged_name, destination in staged:

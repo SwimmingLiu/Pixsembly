@@ -69,12 +69,12 @@ def write_generation_workspace(root: Path) -> Path:
     refs.mkdir(parents=True); prompts.mkdir(parents=True); contracts=assets/"background-contracts/home"; contracts.mkdir(parents=True); plan_assets=[]; records=[]
     for asset_id in ("hero-orb", "hero-backdrop"):
         ref=refs/f"{asset_id}-crop.png"; shutil.copyfile(FIXTURES/"mockup.png", ref)
-        prompt=prompts/f"{asset_id}.md"; prompt.write_text(f"Render {asset_id}.")
-        records.append(artifact("asset_prompt", f"assets/prompts/home/{asset_id}.md", prompt, screen_id="home", asset_id=asset_id))
+        prompt=prompts/f"{asset_id}.r1.md"; prompt.write_text(f"Render {asset_id}.")
+        records.append(artifact("asset_prompt", f"assets/prompts/home/{asset_id}.r1.md", prompt, screen_id="home", asset_id=asset_id))
         candidates=[{"color":color,"minimum_delta_e":50.0,"edge_minimum_delta_e":50.0,"conflict_ratio":0.0,"minimum_required_delta_e":24.0,"dominant_minimum_delta_e":50.0,"protected_minimum_delta_e":50.0,"score":100.0-index,"decision":"selected" if color=="#ff00ff" else "rejected","reason":"safe"} for index,color in enumerate(("#00ff00","#ff00ff","#00ffff","#0000ff","#ff0000","#ffff00"))]
-        contract={"schema_version":"1.0","screen_id":"home","asset_id":asset_id,"mode":"key_color","selected_color":"#ff00ff","threshold_delta_e":18.0,"feather_delta_e":8.0,"edge_contract":1,"padding":8,"despill":True,"material_risks":[],"candidates":candidates,"reference_crop":f"assets/refs/home/{asset_id}-crop.png","reference_checksum":digest(ref),"prompt_path":f"assets/prompts/home/{asset_id}.md","prompt_checksum":digest(prompt)}
-        contract_path=contracts/f"{asset_id}.json"; contract_path.write_text(json.dumps(contract))
-        records.append(artifact("background_contract",f"assets/background-contracts/home/{asset_id}.json",contract_path,screen_id="home",asset_id=asset_id))
+        contract={"schema_version":"1.0","revision":1,"screen_id":"home","asset_id":asset_id,"mode":"key_color","selected_color":"#ff00ff","threshold_delta_e":18.0,"feather_delta_e":8.0,"edge_contract":1,"padding":8,"despill":True,"material_risks":[],"candidates":candidates,"reference_crop":f"assets/refs/home/{asset_id}-crop.png","reference_checksum":digest(ref),"prompt_path":f"assets/prompts/home/{asset_id}.r1.md","prompt_checksum":digest(prompt)}
+        contract_path=contracts/f"{asset_id}.r1.json"; contract_path.write_text(json.dumps(contract))
+        records.append(artifact("background_contract",f"assets/background-contracts/home/{asset_id}.r1.json",contract_path,screen_id="home",asset_id=asset_id,revision=1))
         plan_assets.append({"id":asset_id,"label":asset_id,"category":"illustration","status":"confirmed","directive":"ai_candidate","rationale":"workflow fixture","storage":{"final_path":f"assets/generated/home/{asset_id}.png"},"reference_crop":f"assets/refs/home/{asset_id}-crop.png","history":[{"round":1,"action":"confirmed","note":"fixture"}]})
     plan={"schema_version":"1.0","stage":"assets","status":"awaiting_approval","review_round":1,"project_name":"Acme","screens":[{"id":"home","source_image":str(FIXTURES/"mockup.png"),"width":80,"height":60,"checksum":digest(FIXTURES/"mockup.png"),"candidate_decisions":[],"assets":plan_assets}]}
     (assets/"assets-plan.json").write_text(json.dumps(plan))

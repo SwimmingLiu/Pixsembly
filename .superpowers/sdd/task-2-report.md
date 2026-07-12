@@ -147,3 +147,20 @@ OK
 - Added the exact versioned `background_retry_authorization` manifest-output contract. It binds mode/actor, prior cumulative attempts, contract checksum, next candidate/revision, budget, and consumed count. First generation remains one call even when `--max-attempts` is larger. Every authorized retry is consumed and persisted before the call; missing, stale, wrong-actor, duplicate, exhausted, and replayed authority stops before the provider.
 - Opened the assets directory component-by-component with `O_NOFOLLOW`. Manifest reads, atomic writes, rollback, transaction creation, staging, promotion, and cleanup are descriptor-relative. Provider crop input is a held descriptor path. A deterministic assets-ancestor swap test proves that the attacker directory receives no manifest, transaction, or output writes.
 - Strengthened the Task 1 producer validator and public schema to the consumer's approved bounds, path, risks, evidence, decision, and reason semantics. A shared mutation corpus proves producer/consumer acceptance parity while each Skill remains runtime-isolated.
+
+## Third review remediation (2026-07-13)
+
+The review cases were encoded as public-CLI and contract tests for distinct next candidate/revision/reference binding, split retry budgets, short writes, and parse-time descriptor cleanup.
+
+Final covering evidence:
+
+```text
+rtk python3 -m unittest tests.test_asset_pipeline tests.test_image_providers tests.test_end_to_end tests.test_contracts tests.test_skill_layout -v
+Ran 137 tests in 4.060s
+OK
+```
+
+- Background contracts now carry a positive `revision`; initial prompt/contract artifacts are immutable `.r1` paths. Retry authority binds the failed checksum/revision to a distinct next candidate and a checksum-verified next contract/prompt revision. Successful retry metadata records the consumed r2 contract.
+- Pending retry state binds a stable checksum of the immutable authorization fields. Cumulative attempts must equal initial prior count plus consumed count, allowing a budget of two to split across two invocations and refusing a third.
+- Generator and prompt-producer descriptor writes now use progress-checking write-all loops; a forced three-byte short-write test proves complete persistence.
+- Assets-fd ownership begins immediately in `run` and is released by its outer `finally`; transaction-open failure removes the descriptor-relative directory before propagating. Parse failure proves the assets descriptor is closed.

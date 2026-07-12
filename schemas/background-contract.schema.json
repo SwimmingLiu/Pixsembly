@@ -3,9 +3,10 @@
   "$id": "https://pixsembly.dev/schemas/background-contract.schema.json",
   "title": "Pixsembly Background Contract",
   "type": "object",
-  "required": ["schema_version", "screen_id", "asset_id", "mode", "selected_color", "threshold_delta_e", "feather_delta_e", "edge_contract", "padding", "despill", "material_risks", "candidates", "reference_crop", "reference_checksum", "prompt_path", "prompt_checksum"],
+  "required": ["schema_version", "revision", "screen_id", "asset_id", "mode", "selected_color", "threshold_delta_e", "feather_delta_e", "edge_contract", "padding", "despill", "material_risks", "candidates", "reference_crop", "reference_checksum", "prompt_path", "prompt_checksum"],
   "properties": {
     "schema_version": {"const": "1.0"},
+    "revision": {"type": "integer", "minimum": 1},
     "screen_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"},
     "asset_id": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"},
     "mode": {"const": "key_color"},
@@ -38,7 +39,7 @@
     },
     "reference_crop": {"type": "string", "pattern": "^assets/refs/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+-crop\\.png$"},
     "reference_checksum": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
-    "prompt_path": {"type": "string", "pattern": "^assets/prompts/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+\\.md$"},
+    "prompt_path": {"type": "string", "pattern": "^assets/prompts/[A-Za-z0-9_-]+/[A-Za-z0-9_-]+\\.r[1-9][0-9]*\\.md$"},
     "prompt_checksum": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
   },
   "additionalProperties": false,

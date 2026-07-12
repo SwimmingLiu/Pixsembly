@@ -23,7 +23,7 @@ CHECKSUM = re.compile(r"^sha256:[0-9a-f]{64}$")
 HISTORY_KEYS = {"round", "action", "note"}
 DECISION_KEYS = {"id", "decision", "directive", "history"}
 BBOX_KEYS = {"x", "y", "width", "height", "purpose"}
-BACKGROUND_CONTRACT_KEYS = {"schema_version", "screen_id", "asset_id", "mode", "selected_color",
+BACKGROUND_CONTRACT_KEYS = {"schema_version", "revision", "screen_id", "asset_id", "mode", "selected_color",
     "threshold_delta_e", "feather_delta_e", "edge_contract", "padding", "despill", "material_risks",
     "candidates", "reference_crop", "reference_checksum", "prompt_path", "prompt_checksum"}
 PALETTE = {"#00ff00", "#ff00ff", "#00ffff", "#0000ff", "#ff0000", "#ffff00"}
@@ -31,7 +31,8 @@ CANDIDATE_KEYS = {"color", "minimum_delta_e", "edge_minimum_delta_e", "conflict_
     "minimum_required_delta_e", "dominant_minimum_delta_e", "protected_minimum_delta_e",
     "score", "decision", "reason"}
 RETRY_AUTHORIZATION_KEYS = {"kind", "status", "schema_version", "screen_id", "asset_id", "mode", "actor",
-    "prior_attempt_count", "prior_contract_checksum", "approved_next_candidate", "approved_revision",
+    "prior_attempt_count", "prior_contract_checksum", "prior_contract_revision", "next_candidate",
+    "next_contract_path", "next_contract_checksum", "next_contract_revision",
     "additional_attempt_budget", "consumed_count"}
 
 
@@ -41,17 +42,21 @@ class AssetPromptError(RuntimeError):
 
 def validate_retry_authorization(value: Any, *, screen_id: str, asset_id: str, mode: str,
                                  prior_attempt_count: int, contract_checksum: str,
-                                 selected_color: str, manifest_revision: int) -> dict[str, Any]:
+                                 contract_revision: int, selected_color: str) -> dict[str, Any]:
     actor = "user" if mode == "interactive" else "automation"
-    integers = ("prior_attempt_count", "approved_revision", "additional_attempt_budget", "consumed_count")
+    integers = ("prior_attempt_count", "prior_contract_revision", "next_contract_revision", "additional_attempt_budget", "consumed_count")
     if (not isinstance(value, dict) or set(value) != RETRY_AUTHORIZATION_KEYS
             or value.get("kind") != "background_retry_authorization" or value.get("status") != "approved"
             or value.get("schema_version") != "1.0" or value.get("screen_id") != screen_id
             or value.get("asset_id") != asset_id or value.get("mode") != mode or value.get("actor") != actor
             or value.get("prior_contract_checksum") != contract_checksum
-            or value.get("approved_next_candidate") != selected_color
+            or value.get("prior_contract_revision") != contract_revision
             or any(not isinstance(value.get(field), int) or isinstance(value[field], bool) for field in integers)
-            or value["prior_attempt_count"] != prior_attempt_count or value["approved_revision"] != manifest_revision
+            or value["prior_attempt_count"] + value["consumed_count"] != prior_attempt_count
+            or value.get("next_candidate") not in PALETTE or value.get("next_candidate") == selected_color
+            or value["next_contract_revision"] <= contract_revision
+            or value.get("next_contract_path") != f"assets/background-contracts/{screen_id}/{asset_id}.r{value['next_contract_revision']}.json"
+            or not isinstance(value.get("next_contract_checksum"), str) or not CHECKSUM.fullmatch(value["next_contract_checksum"])
             or value["additional_attempt_budget"] < 1
             or not 0 <= value["consumed_count"] < value["additional_attempt_budget"]):
         raise AssetPromptError("retry authorization is stale, malformed, or exhausted")
@@ -64,6 +69,8 @@ def validate_background_contract(value: Any, *, screen_id: str, asset_id: str) -
         raise AssetPromptError("background contract has unsupported fields")
     if value.get("schema_version") != "1.0" or value.get("mode") != "key_color":
         raise AssetPromptError("background contract has unsupported version or mode")
+    if not isinstance(value.get("revision"), int) or isinstance(value["revision"], bool) or value["revision"] < 1:
+        raise AssetPromptError("background contract revision is malformed")
     if value.get("screen_id") != screen_id or value.get("asset_id") != asset_id:
         raise AssetPromptError("background contract identity mismatch")
     if value.get("selected_color") not in PALETTE:
@@ -104,7 +111,7 @@ def validate_background_contract(value: Any, *, screen_id: str, asset_id: str) -
     if selected != [value["selected_color"]]:
         raise AssetPromptError("background contract selected candidate mismatch")
     expected_reference = f"assets/refs/{screen_id}/{asset_id}-crop.png"
-    expected_prompt = f"assets/prompts/{screen_id}/{asset_id}.md"
+    expected_prompt = f"assets/prompts/{screen_id}/{asset_id}.r{value['revision']}.md"
     if value.get("reference_crop") != expected_reference or value.get("prompt_path") != expected_prompt:
         raise AssetPromptError("background contract paths are malformed")
     for field in ("reference_checksum", "prompt_checksum"):

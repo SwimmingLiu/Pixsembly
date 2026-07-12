@@ -20,7 +20,7 @@ Render only confirmed planned assets into isolated-subject prompts. For transpar
    python3 scripts/asset_prompts.py write-prompts --project-root <project-root>
    ```
 
-5. Inspect `.pixsembly/assets/prompts/<screen-id>/<asset-id>.md`, `.pixsembly/assets/background-contracts/<screen-id>/<asset-id>.json`, and the corresponding `asset_prompt` record.
+5. Inspect `.pixsembly/assets/prompts/<screen-id>/<asset-id>.r<revision>.md`, `.pixsembly/assets/background-contracts/<screen-id>/<asset-id>.r<revision>.json`, and the corresponding revision-bound records.
 
 Do not invoke a provider, generate images, remove backgrounds, or import another Pixsembly skill. This stage renders text only.
 

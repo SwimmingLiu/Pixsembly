@@ -355,15 +355,15 @@ class AssetPromptTests(unittest.TestCase):
 
             self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 0)
 
-            contract_path = root / ".pixsembly/assets/background-contracts/dashboard/glass-orb.json"
+            contract_path = root / ".pixsembly/assets/background-contracts/dashboard/glass-orb.r1.json"
             contract = json.loads(contract_path.read_text())
-            prompt_path = root / ".pixsembly/assets/prompts/dashboard/glass-orb.md"
+            prompt_path = root / ".pixsembly/assets/prompts/dashboard/glass-orb.r1.md"
             self.assertEqual(contract["reference_checksum"], "sha256:" + __import__("hashlib").sha256(crop.read_bytes()).hexdigest())
             self.assertEqual(contract["prompt_checksum"], "sha256:" + __import__("hashlib").sha256(prompt_path.read_bytes()).hexdigest())
             self.assertIn(contract["selected_color"], prompt_path.read_text())
             outputs = json.loads(manifest_path.read_text())["outputs"]
             record = next(item for item in outputs if item["kind"] == "background_contract")
-            self.assertEqual(record["path"], "assets/background-contracts/dashboard/glass-orb.json")
+            self.assertEqual(record["path"], "assets/background-contracts/dashboard/glass-orb.r1.json")
             self.assertEqual(record["checksum"], "sha256:" + __import__("hashlib").sha256(contract_path.read_bytes()).hexdigest())
             before_contract = contract_path.read_bytes()
             contract_path.write_text("{}\n")
@@ -388,7 +388,7 @@ class AssetPromptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); self.write_workspace(root)
             self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 0)
-            contract = json.loads((root / ".pixsembly/assets/background-contracts/dashboard/glass-orb.json").read_text())
+            contract = json.loads((root / ".pixsembly/assets/background-contracts/dashboard/glass-orb.r1.json").read_text())
             self.prompts.validate_background_contract(contract)
             duplicate = json.loads(json.dumps(contract)); duplicate["candidates"][1]["color"] = duplicate["candidates"][0]["color"]
             mismatch = json.loads(json.dumps(contract)); mismatch["selected_color"] = next(c for c in self.background.PALETTE if c != contract["selected_color"])
@@ -410,7 +410,7 @@ class AssetPromptTests(unittest.TestCase):
             outputs = json.loads(manifest_path.read_text())["outputs"]
             records = [item for item in outputs if item["kind"] == "background_contract"]
             self.assertEqual(len(records), 1)
-            contract = root / ".pixsembly/assets/background-contracts/dashboard/glass-orb.json"
+            contract = root / ".pixsembly/assets/background-contracts/dashboard/glass-orb.r1.json"
             self.assertEqual(records[0]["checksum"], "sha256:" + __import__("hashlib").sha256(contract.read_bytes()).hexdigest())
 
     def test_destination_race_does_not_clobber_or_rollback_owner_file(self):
@@ -426,7 +426,7 @@ class AssetPromptTests(unittest.TestCase):
                 return original(staged, destination, transaction_fd, context)
             with mock.patch.object(self.prompts, "promote_artifact", side_effect=race):
                 self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 1)
-            self.assertEqual((root / ".pixsembly/assets/prompts/dashboard/glass-orb.md").read_text(), "owner\n")
+            self.assertEqual((root / ".pixsembly/assets/prompts/dashboard/glass-orb.r1.md").read_text(), "owner\n")
             self.assertEqual(manifest_path.read_bytes(), before)
 
     def test_symlinked_plan_manifest_and_crop_are_rejected_without_writes(self):
@@ -469,7 +469,7 @@ class AssetPromptTests(unittest.TestCase):
             with mock.patch.object(self.prompts, "_confined_regular_bytes", side_effect=swap_after_open):
                 self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 0)
             self.assertEqual(list(external.rglob("*")), [])
-            self.assertTrue((root / ".pixsembly-opened/assets/prompts/dashboard/glass-orb.md").exists())
+            self.assertTrue((root / ".pixsembly-opened/assets/prompts/dashboard/glass-orb.r1.md").exists())
 
     def test_schema_selected_color_is_exact_palette_enum(self):
         schema = json.loads((ROOT / "schemas/background-contract.schema.json").read_text())
@@ -512,7 +512,7 @@ class AssetPromptTests(unittest.TestCase):
                 threads = [threading.Thread(target=run, args=(root,)) for root in roots]
                 [thread.start() for thread in threads]; [thread.join() for thread in threads]
             self.assertEqual(results, [0, 0])
-            self.assertTrue(all((root / ".pixsembly/assets/prompts/dashboard/glass-orb.md").exists() for root in roots))
+            self.assertTrue(all((root / ".pixsembly/assets/prompts/dashboard/glass-orb.r1.md").exists() for root in roots))
 
     def test_transaction_open_failure_removes_created_directory_without_fd_leak(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -531,7 +531,7 @@ class AssetPromptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); self.write_workspace(root)
             self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 0)
-            valid_path = root / ".pixsembly/assets/background-contracts/dashboard/glass-orb.json"
+            valid_path = root / ".pixsembly/assets/background-contracts/dashboard/glass-orb.r1.json"
             valid = json.loads(valid_path.read_text()); schema = ROOT / "schemas/background-contract.schema.json"
             self.assertEqual(subprocess.run(["check-jsonschema", "--schemafile", str(schema), str(valid_path)], capture_output=True).returncode, 0)
             mutations = [
@@ -561,8 +561,8 @@ class AssetPromptTests(unittest.TestCase):
                 return original(staged, destination, transaction_fd, context)
             with mock.patch.object(self.prompts, "promote_artifact", side_effect=fail_second):
                 self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 1)
-            self.assertFalse((root / ".pixsembly/assets/prompts/dashboard/glass-orb.md").exists())
-            self.assertFalse((root / ".pixsembly/assets/background-contracts/dashboard/glass-orb.json").exists())
+            self.assertFalse((root / ".pixsembly/assets/prompts/dashboard/glass-orb.r1.md").exists())
+            self.assertFalse((root / ".pixsembly/assets/background-contracts/dashboard/glass-orb.r1.json").exists())
 
     def test_write_prompts_renders_only_confirmed_assets_and_records_checksums(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -574,7 +574,7 @@ class AssetPromptTests(unittest.TestCase):
             self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 0)
 
             prompt_root = root / ".pixsembly/assets/prompts/dashboard"
-            self.assertEqual({p.name for p in prompt_root.iterdir()}, {"glass-orb.md", "hero-backdrop.md"})
+            self.assertEqual({p.name for p in prompt_root.iterdir()}, {"glass-orb.r1.md", "hero-backdrop.r1.md"})
             self.assertEqual(plan_path.read_bytes(), original_plan)
             updated = json.loads(manifest_path.read_text())
             self.assertEqual({k: v for k, v in updated.items() if k != "outputs"}, {k: v for k, v in original_manifest.items() if k != "outputs"})
@@ -590,7 +590,7 @@ class AssetPromptTests(unittest.TestCase):
             root = Path(tmp)
             self.write_workspace(root)
             self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 0)
-            prompt = (root / ".pixsembly/assets/prompts/dashboard/glass-orb.md").read_text()
+            prompt = (root / ".pixsembly/assets/prompts/dashboard/glass-orb.r1.md").read_text()
             self.assertIn("perfectly flat solid #00ff00 background", prompt)
             self.assertIn("No surrounding dashboard UI.", prompt)
             self.assertIn("Preserve legitimate internal white highlights and white subject details; do not remove or make them transparent.", prompt)
@@ -603,7 +603,7 @@ class AssetPromptTests(unittest.TestCase):
             root = Path(tmp)
             self.write_workspace(root)
             self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 0)
-            prompt = (root / ".pixsembly/assets/prompts/dashboard/hero-backdrop.md").read_text()
+            prompt = (root / ".pixsembly/assets/prompts/dashboard/hero-backdrop.r1.md").read_text()
             self.assertIn("Render as an opaque full-bleed rectangular image.", prompt)
             self.assertIn("Do not add transparency.", prompt)
             for forbidden in ("#00ff00", "key color", "key-color"):
@@ -622,7 +622,7 @@ class AssetPromptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _, manifest_path = self.write_workspace(root)
-            prompt = root / ".pixsembly/assets/prompts/dashboard/hero-backdrop.md"
+            prompt = root / ".pixsembly/assets/prompts/dashboard/hero-backdrop.r1.md"
             prompt.parent.mkdir(parents=True)
             prompt.write_text("user-owned prompt\n", encoding="utf-8")
             before_manifest = manifest_path.read_bytes()
@@ -670,14 +670,14 @@ class AssetGenerationTests(unittest.TestCase):
         for asset_id, status in (("glass-orb", "confirmed"), ("hero-backdrop", "confirmed"), ("rejected-art", "rejected")):
             ref = refs / f"{asset_id}-crop.png"
             Image.new("RGB", (8, 8), "#123456").save(ref)
-            prompt = prompts / f"{asset_id}.md"
+            prompt = prompts / f"{asset_id}.r1.md"
             prompt.write_text(f"Render {asset_id}.\n", encoding="utf-8")
             checksum = "sha256:" + __import__("hashlib").sha256(prompt.read_bytes()).hexdigest()
             records.append({"kind": "asset_prompt", "status": "completed", "asset_id": asset_id,
-                            "path": f"assets/prompts/dashboard/{asset_id}.md", "checksum": checksum})
+                            "path": f"assets/prompts/dashboard/{asset_id}.r1.md", "checksum": checksum})
             ref_checksum = "sha256:" + __import__("hashlib").sha256(ref.read_bytes()).hexdigest()
             contract = {
-                "schema_version": "1.0", "screen_id": "dashboard", "asset_id": asset_id,
+                "schema_version": "1.0", "revision": 1, "screen_id": "dashboard", "asset_id": asset_id,
                 "mode": "key_color", "selected_color": "#ff00ff", "threshold_delta_e": 18.0,
                 "feather_delta_e": 8.0, "edge_contract": 1, "padding": 8, "despill": True,
                 "material_risks": [], "candidates": [{"color": color, "minimum_delta_e": 50.0,
@@ -686,13 +686,13 @@ class AssetGenerationTests(unittest.TestCase):
                 "decision": "selected" if color == "#ff00ff" else "rejected", "reason": "safe"}
                 for index, color in enumerate(("#00ff00", "#ff00ff", "#00ffff", "#0000ff", "#ff0000", "#ffff00"))],
                 "reference_crop": f"assets/refs/dashboard/{asset_id}-crop.png", "reference_checksum": ref_checksum,
-                "prompt_path": f"assets/prompts/dashboard/{asset_id}.md", "prompt_checksum": checksum,
+                "prompt_path": f"assets/prompts/dashboard/{asset_id}.r1.md", "prompt_checksum": checksum,
             }
-            contract_path = contracts / f"{asset_id}.json"
+            contract_path = contracts / f"{asset_id}.r1.json"
             contract_path.write_text(json.dumps(contract), encoding="utf-8")
             contract_checksum = "sha256:" + __import__("hashlib").sha256(contract_path.read_bytes()).hexdigest()
             records.append({"kind": "background_contract", "status": "completed", "screen_id": "dashboard",
-                            "asset_id": asset_id, "path": f"assets/background-contracts/dashboard/{asset_id}.json",
+                            "asset_id": asset_id, "revision": 1, "path": f"assets/background-contracts/dashboard/{asset_id}.r1.json",
                             "checksum": contract_checksum})
             plan_assets.append({
                 "id": asset_id, "label": asset_id, "category": "illustration", "status": status,
@@ -713,7 +713,11 @@ class AssetGenerationTests(unittest.TestCase):
 
     def authorize_retry(self, manifest_path: Path, *, asset_id="glass-orb", actor="user", prior=1, budget=1, consumed=0):
         value=json.loads(manifest_path.read_text()); contract=next(r for r in value["outputs"] if r.get("kind")=="background_contract" and r.get("asset_id")==asset_id)
-        value["outputs"].append({"kind":"background_retry_authorization","status":"approved","schema_version":"1.0","screen_id":"dashboard","asset_id":asset_id,"mode":value["mode"],"actor":actor,"prior_attempt_count":prior,"prior_contract_checksum":contract["checksum"],"approved_next_candidate":"#ff00ff","approved_revision":value["revision"],"additional_attempt_budget":budget,"consumed_count":consumed})
+        root=manifest_path.parent; old=json.loads((root/"background-contracts/dashboard"/f"{asset_id}.r1.json").read_text()); prompt=root/"prompts/dashboard"/f"{asset_id}.r2.md"; prompt.write_text(f"Render {asset_id} on cyan.\n")
+        new=json.loads(json.dumps(old)); new.update(revision=2,selected_color="#00ffff",prompt_path=f"assets/prompts/dashboard/{asset_id}.r2.md",prompt_checksum=self.generator.checksum(prompt))
+        for candidate in new["candidates"]: candidate["decision"]="selected" if candidate["color"]=="#00ffff" else "rejected"
+        next_path=root/"background-contracts/dashboard"/f"{asset_id}.r2.json"; next_path.write_text(json.dumps(new))
+        value["outputs"].append({"kind":"background_retry_authorization","status":"approved","schema_version":"1.0","screen_id":"dashboard","asset_id":asset_id,"mode":value["mode"],"actor":actor,"prior_attempt_count":prior,"prior_contract_checksum":contract["checksum"],"prior_contract_revision":1,"next_candidate":"#00ffff","next_contract_path":f"assets/background-contracts/dashboard/{asset_id}.r2.json","next_contract_checksum":self.generator.checksum(next_path),"next_contract_revision":2,"additional_attempt_budget":budget,"consumed_count":consumed})
         manifest_path.write_text(json.dumps(value)); return value
 
     def test_retry_requires_fresh_mode_matching_bounded_authorization(self):
@@ -731,14 +735,47 @@ class AssetGenerationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp); manifest=self.write_workspace(root); value=json.loads(manifest.read_text()); value["mode"]="automatic"; value["approval"]["approved_by"]="automation"
             value["outputs"].append({"kind":"asset_raw","status":"pending","state":"generating","screen_id":"dashboard","asset_id":"glass-orb","path":"assets/raw/dashboard/glass-orb.png","attempts":1}); manifest.write_text(json.dumps(value))
-            self.authorize_retry(manifest,actor="automation",budget=1)
+            self.authorize_retry(manifest,actor="automation",budget=2)
             with mock.patch.object(self.generator,"generate_raw",side_effect=RuntimeError("fail")) as call:
                 self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),1)
             self.assertEqual(call.call_count,1)
             auth=next(r for r in json.loads(manifest.read_text())["outputs"] if r.get("kind")=="background_retry_authorization"); self.assertEqual(auth["consumed_count"],1)
+            with mock.patch.object(self.generator,"generate_raw",side_effect=RuntimeError("fail again")) as second:
+                self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),1)
+            self.assertEqual(second.call_count,1); auth=next(r for r in json.loads(manifest.read_text())["outputs"] if r.get("kind")=="background_retry_authorization"); self.assertEqual(auth["consumed_count"],2)
             with mock.patch.object(self.generator,"generate_raw") as replay:
                 self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),1)
             replay.assert_not_called()
+
+    def test_retry_rejects_same_candidate_revision_and_reference_mismatch(self):
+        for mutation in ("candidate","revision","reference"):
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp); manifest=self.write_workspace(root); value=json.loads(manifest.read_text()); value["outputs"].append({"kind":"asset_raw","status":"pending","state":"generating","screen_id":"dashboard","asset_id":"glass-orb","path":"assets/raw/dashboard/glass-orb.png","attempts":1}); manifest.write_text(json.dumps(value)); self.authorize_retry(manifest)
+                value=json.loads(manifest.read_text()); auth=next(r for r in value["outputs"] if r.get("kind")=="background_retry_authorization")
+                if mutation=="candidate": auth["next_candidate"]="#ff00ff"
+                elif mutation=="revision": auth["next_contract_revision"]=1
+                else:
+                    path=root/".pixsembly/assets/background-contracts/dashboard/glass-orb.r2.json"; contract=json.loads(path.read_text()); contract["reference_checksum"]="sha256:"+"b"*64; path.write_text(json.dumps(contract)); auth["next_contract_checksum"]=self.generator.checksum(path)
+                manifest.write_text(json.dumps(value))
+                with mock.patch.object(self.generator,"generate_raw") as call: self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),1)
+                call.assert_not_called()
+
+    def test_write_all_handles_repeated_short_writes(self):
+        read_fd,write_fd=os.pipe(); original=os.write
+        try:
+            with mock.patch.object(self.generator.os,"write",side_effect=lambda fd,data: original(fd,bytes(data[:3]))): self.generator.write_all(write_fd,b"abcdefghij")
+            os.close(write_fd); write_fd=-1; self.assertEqual(os.read(read_fd,20),b"abcdefghij")
+        finally:
+            os.close(read_fd)
+            if write_fd>=0: os.close(write_fd)
+
+    def test_assets_fd_is_closed_when_parse_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); manifest=self.write_workspace(root); manifest.write_text("not-json")
+            opened=[]; original=self.generator.open_assets_fd
+            def capture(path): fd=original(path); opened.append(fd); return fd
+            with mock.patch.object(self.generator,"open_assets_fd",side_effect=capture): self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),1)
+            with self.assertRaises(OSError): os.fstat(opened[0])
 
     def test_dry_run_reports_only_confirmed_requests_without_writes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -772,7 +809,7 @@ class AssetGenerationTests(unittest.TestCase):
             with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
                 root = Path(tmp); manifest = self.write_workspace(root); before = manifest.read_bytes()
                 if mutation == "prompt":
-                    (root / ".pixsembly/assets/prompts/dashboard/glass-orb.md").write_text("changed")
+                    (root / ".pixsembly/assets/prompts/dashboard/glass-orb.r1.md").write_text("changed")
                 elif mutation == "reference":
                     plan_path = root / ".pixsembly/assets/assets-plan.json"; plan = json.loads(plan_path.read_text())
                     plan["screens"][0]["assets"][0]["reference_crop"] = "assets/refs/dashboard/../escape.png"; plan_path.write_text(json.dumps(plan))
@@ -830,7 +867,7 @@ class AssetGenerationTests(unittest.TestCase):
     def test_contract_checksum_mismatch_stops_before_provider(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); self.write_workspace(root)
-            path = root / ".pixsembly/assets/background-contracts/dashboard/glass-orb.json"
+            path = root / ".pixsembly/assets/background-contracts/dashboard/glass-orb.r1.json"
             path.write_text(path.read_text() + " ", encoding="utf-8")
             with mock.patch.object(self.generator, "generate_raw") as call:
                 self.assertEqual(self.generator.cli_main(["generate-assets", "--project-root", str(root)]), 1)
@@ -850,7 +887,7 @@ class AssetGenerationTests(unittest.TestCase):
         for mutate in mutations:
             with self.subTest(mutate=mutate), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp); manifest_path = self.write_workspace(root)
-                path = root / ".pixsembly/assets/background-contracts/dashboard/glass-orb.json"
+                path = root / ".pixsembly/assets/background-contracts/dashboard/glass-orb.r1.json"
                 contract = json.loads(path.read_text()); mutate(contract); path.write_text(json.dumps(contract))
                 manifest = json.loads(manifest_path.read_text())
                 next(r for r in manifest["outputs"] if r.get("kind") == "background_contract" and r.get("asset_id") == "glass-orb")["checksum"] = self.generator.checksum(path)
@@ -861,7 +898,7 @@ class AssetGenerationTests(unittest.TestCase):
 
     def test_task1_producer_and_generator_contract_validators_have_parity(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp); self.write_workspace(root); path=root/".pixsembly/assets/background-contracts/dashboard/glass-orb.json"; base=json.loads(path.read_text())
+            root=Path(tmp); self.write_workspace(root); path=root/".pixsembly/assets/background-contracts/dashboard/glass-orb.r1.json"; base=json.loads(path.read_text())
             background_spec=importlib.util.spec_from_file_location("background_contract",BACKGROUND_MODULE_PATH); background=importlib.util.module_from_spec(background_spec); assert background_spec.loader is not None; sys.modules[background_spec.name]=background; background_spec.loader.exec_module(background)
             producer_spec=importlib.util.spec_from_file_location("parity_asset_prompts",PROMPT_MODULE_PATH); producer=importlib.util.module_from_spec(producer_spec); assert producer_spec.loader is not None; sys.modules[producer_spec.name]=producer; producer_spec.loader.exec_module(producer)
             mutations=[lambda c:None,lambda c:c.update(threshold_delta_e=201),lambda c:c.update(material_risks=["glass","glass"]),lambda c:c["candidates"][0].update(reason=""),lambda c:c.update(prompt_path="assets/prompts/other/x.md")]
@@ -894,7 +931,7 @@ class AssetGenerationTests(unittest.TestCase):
     def test_provider_uses_checksum_verified_snapshots_after_source_swap(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); self.write_workspace(root); seen = []
-            prompt = root / ".pixsembly/assets/prompts/dashboard/glass-orb.md"
+            prompt = root / ".pixsembly/assets/prompts/dashboard/glass-orb.r1.md"
             reference = root / ".pixsembly/assets/refs/dashboard/glass-orb-crop.png"
             expected_prompt = prompt.read_text(); expected_reference = reference.read_bytes()
             def fake(**kwargs):
@@ -910,7 +947,7 @@ class AssetGenerationTests(unittest.TestCase):
             with self.subTest(target=target), tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside_tmp:
                 root=Path(tmp); self.write_workspace(root); outside=Path(outside_tmp)
                 if target == "prompt":
-                    path=root/".pixsembly/assets/prompts/dashboard/glass-orb.md"; copy=outside/"prompt.md"; copy.write_bytes(path.read_bytes()); path.unlink(); path.symlink_to(copy)
+                    path=root/".pixsembly/assets/prompts/dashboard/glass-orb.r1.md"; copy=outside/"prompt.md"; copy.write_bytes(path.read_bytes()); path.unlink(); path.symlink_to(copy)
                 else:
                     directory=root/".pixsembly/assets/background-contracts"; moved=outside/"background-contracts"; directory.rename(moved); directory.symlink_to(moved, target_is_directory=True)
                 with mock.patch.object(self.generator,"generate_raw") as call:
@@ -936,12 +973,14 @@ class AssetGenerationTests(unittest.TestCase):
             with mock.patch.object(self.generator,"generate_raw",side_effect=RuntimeError("fail")):
                 self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),1)
             self.authorize_retry(manifest_path, prior=1)
-            with mock.patch.object(self.generator,"generate_raw",return_value=(self.png_bytes(),"image/png","p","m")) as calls:
+            with mock.patch.object(self.generator,"generate_raw",side_effect=[(self.png_bytes("#00ffff"),"image/png","p","m"),(self.png_bytes(),"image/png","p","m")]) as calls:
                 self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),0)
             self.assertEqual(calls.call_count,2)
             outputs=json.loads(manifest_path.read_text())["outputs"]
             raw=[item for item in outputs if item.get("kind")=="asset_raw"]
             self.assertEqual(len(raw),2); self.assertTrue(all(item["status"]=="completed" for item in raw))
+            metadata=json.loads((root/".pixsembly/assets/raw/dashboard/glass-orb.png.json").read_text())
+            self.assertTrue(metadata["background_contract_path"].endswith("glass-orb.r2.json")); self.assertEqual(metadata["background_validation"]["status"],"passed")
 
     def test_later_asset_failure_is_attributed_to_that_asset(self):
         with tempfile.TemporaryDirectory() as tmp:
