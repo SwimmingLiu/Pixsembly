@@ -1,9 +1,14 @@
 from __future__ import annotations
 
 import unittest
+import sys
+from pathlib import Path
 from unittest.mock import patch
 
-from scripts.image_providers import (
+SKILL_SCRIPTS = Path(__file__).resolve().parents[1] / "skills" / "generating-ui-mockups" / "scripts"
+sys.path.insert(0, str(SKILL_SCRIPTS))
+
+from image_providers import (  # noqa: E402
     ASPECT_RATIO_SIZES,
     ImageGenerationRequest,
     right_code_generations_url,
@@ -64,6 +69,18 @@ class ImageProviderResolutionTests(unittest.TestCase):
         self.assertEqual(resolved.provider_id, "right-code")
         self.assertEqual(resolved.model, "gpt-image-2")
         self.assertEqual(resolved.call_style, "right_code_images")
+
+    def test_provider_errors_redact_configured_secrets(self) -> None:
+        from image_providers import redact_secrets
+
+        secret = "super-secret-provider-token"
+        message = redact_secrets(
+            f"request failed for key={secret} at https://example.test?token={secret}",
+            [secret],
+        )
+
+        self.assertNotIn(secret, message)
+        self.assertEqual(message.count("******"), 2)
 
     def test_right_code_generations_url_appends_openai_image_endpoint(self) -> None:
         self.assertEqual(

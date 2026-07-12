@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import mimetypes
 import os
@@ -23,6 +24,7 @@ from image_providers import (
     resolve_api_key,
     resolve_base_url,
     resolve_model,
+    redact_secrets,
 )
 
 DEFAULT_MODEL = "gpt-image-2"
@@ -152,7 +154,179 @@ def write_image_result(*, image_bytes: bytes, mime_type: str, output_path: Path)
     return final_path
 
 
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    return f"sha256:{digest}"
+
+
+def _project_path(project_root: Path, path: Path) -> str:
+    resolved = path.resolve()
+    pixsembly = (project_root / ".pixsembly").resolve()
+    try:
+        return resolved.relative_to(pixsembly).as_posix()
+    except ValueError:
+        return str(resolved)
+
+
+def generate_one(
+    *,
+    screen_id: str,
+    prompt_path: Path,
+    output_path: Path,
+    references: list[Path],
+    model: str,
+    provider_hint: str,
+    image_type: str = "wide",
+    size_override: str = "",
+    base_url_override: str = "",
+) -> tuple[Path, Path]:
+    """Generate one screen and persist provider metadata next to the image."""
+    prompt = prompt_path.read_text(encoding="utf-8").strip()
+    resolved = resolve_model(model, provider_hint=provider_hint)
+    api_key = resolve_api_key(resolved.provider_id)
+    if not api_key:
+        raise RuntimeError(api_key_error(resolved.provider_id))
+    base_url = resolve_base_url(resolved.provider_id, base_url_override)
+    request = ImageGenerationRequest(
+        prompt=prompt,
+        refs=[Path(ref).resolve() for ref in references],
+        image_type=image_type,
+        aspect_ratio=ASPECT_RATIOS[image_type],
+        output_path=output_path,
+        size_override=size_override,
+    )
+    try:
+        timeout = 300 if resolved.call_style == "generate_images" else 120
+        provider = create_provider(
+            provider_id=resolved.provider_id,
+            api_key=api_key,
+            base_url=base_url,
+            timeout_seconds=timeout,
+        )
+        result = provider.generate(request, resolved)
+        final_path = write_image_result(
+            image_bytes=result.image_bytes,
+            mime_type=result.mime_type or DEFAULT_MIME,
+            output_path=output_path,
+        )
+    except Exception as exc:
+        raise RuntimeError(redact_secrets(str(exc), [api_key, base_url])) from exc
+
+    metadata_path = metadata_path_for(final_path)
+    metadata = {
+        "created_at": datetime.now().isoformat(timespec="seconds"),
+        "screen_id": screen_id,
+        "prompt_path": str(prompt_path.resolve()),
+        "prompt_sha256": _sha256(prompt_path),
+        "prompt": prompt,
+        "refs": [str(path) for path in request.refs],
+        "provider": resolved.provider_id,
+        "model": resolved.display_model,
+        "provider_model": resolved.model,
+        "call_style": resolved.call_style,
+        "base_url": redact_secrets(base_url, [api_key]),
+        "type": image_type,
+        "aspect_ratio": request.aspect_ratio,
+        "size": request.output_size,
+        "output_path": str(final_path.resolve()),
+        "response_text": result.response_text,
+    }
+    metadata_path.write_text(json.dumps(metadata, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return final_path, metadata_path
+
+
+def generate_set(
+    project_root: Path,
+    screen_ids: list[str],
+    revision: int,
+    references: list[Path],
+    model: str,
+    provider_hint: str,
+    continuity: bool = True,
+) -> list[dict]:
+    """Generate screens strictly in list order, optionally carrying the prior output forward."""
+    project_root = project_root.resolve()
+    if revision < 1:
+        raise ValueError("revision must be at least 1")
+    if not screen_ids:
+        raise ValueError("at least one screen id is required")
+
+    records: list[dict] = []
+    prior_output: Path | None = None
+    manifest_inputs: list[dict] = []
+    manifest_outputs: list[dict] = []
+    for screen_id in screen_ids:
+        prompt_path = project_root / ".pixsembly/design/prompts" / f"{screen_id}.md"
+        if not prompt_path.is_file():
+            raise FileNotFoundError(f"Design prompt not found: {prompt_path}")
+        output_path = project_root / ".pixsembly/design/mockups" / screen_id / f"{revision}.png"
+        screen_refs = [Path(ref).resolve() for ref in references]
+        if continuity and prior_output is not None:
+            screen_refs.append(prior_output)
+        final_path, metadata_path = generate_one(
+            screen_id=screen_id,
+            prompt_path=prompt_path,
+            output_path=output_path,
+            references=screen_refs,
+            model=model,
+            provider_hint=provider_hint,
+        )
+        prior_output = final_path
+        record = {
+            "screen_id": screen_id,
+            "revision": revision,
+            "image": _project_path(project_root, final_path),
+            "metadata": _project_path(project_root, metadata_path),
+        }
+        records.append(record)
+        manifest_inputs.append({"path": _project_path(project_root, prompt_path), "sha256": _sha256(prompt_path)})
+        for artifact in (final_path, metadata_path):
+            manifest_outputs.append({"path": _project_path(project_root, artifact), "sha256": _sha256(artifact)})
+
+    manifest = {
+        "schema_version": "1.0",
+        "stage": "design",
+        "status": "awaiting_approval",
+        "mode": "interactive",
+        "revision": revision,
+        "inputs": manifest_inputs,
+        "outputs": manifest_outputs,
+        "approval": {"required": True, "status": "pending", "approved_by": None},
+        "errors": [],
+        "created_by": "generating-ui-mockups",
+    }
+    manifest_path = project_root / ".pixsembly/design/manifest.json"
+    manifest_path.parent.mkdir(parents=True, exist_ok=True)
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return records
+
+
+def _generate_set_cli(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(description="Generate a visually consistent set of UI mockups serially.")
+    parser.add_argument("--project-root", type=Path, default=Path.cwd())
+    parser.add_argument("--screen", action="append", dest="screens", required=True)
+    parser.add_argument("--revision", type=int, required=True)
+    parser.add_argument("--ref", action="append", type=Path, default=[])
+    parser.add_argument("--model", default=default_model())
+    parser.add_argument("--provider", default=default_provider())
+    parser.add_argument("--no-continuity", action="store_true")
+    args = parser.parse_args(argv)
+    records = generate_set(
+        args.project_root,
+        args.screens,
+        args.revision,
+        args.ref,
+        args.model,
+        args.provider,
+        continuity=not args.no_continuity,
+    )
+    print(json.dumps(records, ensure_ascii=False))
+    return 0
+
+
 def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] == "generate-set":
+        return _generate_set_cli(sys.argv[2:])
     load_env_defaults()
     args = parse_args()
     if args.list_models:

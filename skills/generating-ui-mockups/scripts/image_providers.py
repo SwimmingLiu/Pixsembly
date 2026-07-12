@@ -33,6 +33,15 @@ ASPECT_RATIO_SIZES = {
 }
 
 
+def redact_secrets(message: str, secrets: Iterable[str]) -> str:
+    """Replace configured secret values before an error crosses the CLI boundary."""
+    redacted = message
+    for secret in secrets:
+        if secret:
+            redacted = redacted.replace(secret, "******")
+    return redacted
+
+
 @dataclass(frozen=True)
 class ProviderSpec:
     provider_id: str
