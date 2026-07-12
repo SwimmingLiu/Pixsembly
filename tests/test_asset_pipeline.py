@@ -14,6 +14,7 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[1]
 MODULE_PATH = ROOT / "skills/planning-image-assets/scripts/asset_plan.py"
 PROMPT_MODULE_PATH = ROOT / "skills/writing-asset-prompts/scripts/asset_prompts.py"
+GENERATION_MODULE_PATH = ROOT / "skills/generating-image-assets/scripts/generate_assets.py"
 
 
 def load_module():
@@ -367,6 +368,125 @@ class AssetPromptTests(unittest.TestCase):
             self.assertEqual(prompt.read_text(), "user-owned prompt\n")
             self.assertFalse((prompt.parent / "glass-orb.md").exists())
             self.assertEqual(manifest_path.read_bytes(), before_manifest)
+
+
+class AssetGenerationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        scripts = str(GENERATION_MODULE_PATH.parent)
+        if scripts not in sys.path:
+            sys.path.insert(0, scripts)
+        spec = importlib.util.spec_from_file_location("generating_image_assets", GENERATION_MODULE_PATH)
+        module = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        cls.generator = module
+
+    def write_workspace(self, root: Path) -> Path:
+        assets = root / ".pixsembly/assets"
+        refs = assets / "refs/dashboard"
+        prompts = assets / "prompts/dashboard"
+        refs.mkdir(parents=True)
+        prompts.mkdir(parents=True)
+        records = []
+        plan_assets = []
+        for asset_id, status in (("glass-orb", "confirmed"), ("hero-backdrop", "confirmed"), ("rejected-art", "rejected")):
+            ref = refs / f"{asset_id}-crop.png"
+            Image.new("RGB", (8, 8), "#123456").save(ref)
+            prompt = prompts / f"{asset_id}.md"
+            prompt.write_text(f"Render {asset_id}.\n", encoding="utf-8")
+            checksum = "sha256:" + __import__("hashlib").sha256(prompt.read_bytes()).hexdigest()
+            records.append({"kind": "asset_prompt", "status": "completed", "asset_id": asset_id,
+                            "path": f"assets/prompts/dashboard/{asset_id}.md", "checksum": checksum})
+            plan_assets.append({
+                "id": asset_id, "label": asset_id, "category": "illustration", "status": status,
+                "directive": "ai_candidate", "rationale": "test", "storage": {"final_path": f"assets/generated/dashboard/{asset_id}.png"},
+                "reference_crop": f"assets/refs/dashboard/{asset_id}-crop.png",
+                "history": [{"round": 1, "action": status, "note": "review"}],
+            })
+        plan = {"schema_version": "1.0", "stage": "assets", "status": "awaiting_approval", "review_round": 1,
+                "project_name": "acme", "screens": [{"id": "dashboard", "source_image": str(root / "dashboard.png"),
+                "width": 100, "height": 100, "checksum": "sha256:" + "a" * 64, "candidate_decisions": [], "assets": plan_assets}]}
+        manifest = {"schema_version": "1.0", "stage": "assets", "status": "awaiting_approval", "mode": "interactive",
+                    "revision": 1, "inputs": [], "outputs": records, "approval": {"required": True, "status": "approved", "approved_by": "user"},
+                    "errors": [], "created_by": "test"}
+        (assets / "assets-plan.json").write_text(json.dumps(plan), encoding="utf-8")
+        path = assets / "manifest.json"
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        return path
+
+    def test_dry_run_reports_only_confirmed_requests_without_writes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); manifest = self.write_workspace(root); before = manifest.read_bytes()
+            with mock.patch.object(self.generator, "generate_raw") as call:
+                self.assertEqual(self.generator.cli_main(["generate-assets", "--project-root", str(root), "--dry-run"]), 0)
+            call.assert_not_called()
+            self.assertFalse((root / ".pixsembly/assets/raw").exists())
+            self.assertEqual(manifest.read_bytes(), before)
+
+    def test_generates_confirmed_only_with_crop_and_metadata(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); manifest = self.write_workspace(root); calls = []
+            def fake(**kwargs):
+                calls.append(kwargs); return b"png", "image/png", "fake-provider", "fake-model"
+            with mock.patch.object(self.generator, "generate_raw", side_effect=fake):
+                self.assertEqual(self.generator.cli_main(["generate-assets", "--project-root", str(root), "--model", "fake"]), 0)
+            self.assertEqual([c["reference_path"].name for c in calls], ["glass-orb-crop.png", "hero-backdrop-crop.png"])
+            raw = root / ".pixsembly/assets/raw/dashboard"
+            self.assertEqual({p.name for p in raw.glob("*.png")}, {"glass-orb.png", "hero-backdrop.png"})
+            metadata = json.loads((raw / "glass-orb.png.json").read_text())
+            self.assertEqual(metadata["state"], "generated_raw")
+            self.assertEqual(metadata["provider"], "fake-provider")
+            updated = json.loads(manifest.read_text())
+            self.assertEqual({o.get("asset_id") for o in updated["outputs"] if o["kind"] == "asset_raw"}, {"glass-orb", "hero-backdrop"})
+
+    def test_changed_prompt_or_reference_and_unsafe_raw_destination_write_nothing(self):
+        for mutation in ("prompt", "reference", "symlink"):
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as tmp, tempfile.TemporaryDirectory() as outside:
+                root = Path(tmp); manifest = self.write_workspace(root); before = manifest.read_bytes()
+                if mutation == "prompt":
+                    (root / ".pixsembly/assets/prompts/dashboard/glass-orb.md").write_text("changed")
+                elif mutation == "reference":
+                    plan_path = root / ".pixsembly/assets/assets-plan.json"; plan = json.loads(plan_path.read_text())
+                    plan["screens"][0]["assets"][0]["reference_crop"] = "assets/refs/dashboard/../escape.png"; plan_path.write_text(json.dumps(plan))
+                else:
+                    (root / ".pixsembly/assets/raw").symlink_to(Path(outside), target_is_directory=True)
+                with mock.patch.object(self.generator, "generate_raw") as call:
+                    self.assertEqual(self.generator.cli_main(["generate-assets", "--project-root", str(root)]), 1)
+                call.assert_not_called(); self.assertEqual(manifest.read_bytes(), before)
+
+    def test_raw_outputs_are_immutable_and_batch_preflighted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); manifest = self.write_workspace(root); raw = root / ".pixsembly/assets/raw/dashboard"
+            raw.mkdir(parents=True); (raw / "hero-backdrop.png").write_bytes(b"owned"); before = manifest.read_bytes()
+            with mock.patch.object(self.generator, "generate_raw") as call:
+                self.assertEqual(self.generator.cli_main(["generate-assets", "--project-root", str(root)]), 1)
+            call.assert_not_called(); self.assertFalse((raw / "glass-orb.png").exists()); self.assertEqual(manifest.read_bytes(), before)
+
+    def test_bounded_retry_persists_redacted_failure_without_traceback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); manifest = self.write_workspace(root)
+            with mock.patch.object(self.generator, "generate_raw", side_effect=RuntimeError("token=SECRET traceback line")) as call:
+                self.assertEqual(self.generator.cli_main(["generate-assets", "--project-root", str(root), "--max-attempts", "2"]), 1)
+            self.assertEqual(call.call_count, 2)
+            updated = json.loads(manifest.read_text()); error = updated["errors"][-1]
+            self.assertEqual(error["state"], "failed"); self.assertEqual(error["attempts"], 2)
+            serialized = json.dumps(error)
+            self.assertNotIn("SECRET", serialized); self.assertNotIn("traceback", serialized.lower())
+            self.assertFalse((root / ".pixsembly/assets/raw/dashboard/glass-orb.png").exists())
+
+    def test_generation_module_has_no_post_processing_or_sibling_imports(self):
+        text = GENERATION_MODULE_PATH.read_text(encoding="utf-8")
+        for forbidden in ("remove_chroma", "alpha", "postprocess", "planning-image-assets", "generating-ui-mockups"):
+            self.assertNotIn(forbidden, text)
+        help_text = self.generator.build_parser().format_help()
+        self.assertIn("generate-assets", help_text)
+
+
+class AssetPromptTestsContinued(unittest.TestCase):
+    setUpClass = classmethod(AssetPromptTests.setUpClass.__func__)
+    write_workspace = AssetPromptTests.write_workspace
 
     def test_prompt_module_excludes_provider_and_processing_responsibilities(self):
         text = PROMPT_MODULE_PATH.read_text(encoding="utf-8")

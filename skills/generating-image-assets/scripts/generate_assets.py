@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Generate immutable, unprocessed image assets from approved Pixsembly inputs."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import re
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+_IMAGE_PATH = Path(__file__).with_name("generate_image.py")
+_SPEC = importlib.util.spec_from_file_location("pixsembly_asset_generate_image", _IMAGE_PATH)
+_IMAGE = importlib.util.module_from_spec(_SPEC)
+assert _SPEC.loader is not None
+sys.modules[_SPEC.name] = _IMAGE
+_SPEC.loader.exec_module(_IMAGE)
+generate_raw = _IMAGE.generate_raw
+
+SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+SHA = re.compile(r"^sha256:[0-9a-f]{64}$")
+
+
+class GenerationError(RuntimeError):
+    pass
+
+
+def checksum(path: Path) -> str:
+    return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def read_object(path: Path) -> dict[str, Any]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise GenerationError(f"unable to read required JSON: {path.name}") from exc
+    if not isinstance(value, dict):
+        raise GenerationError(f"expected JSON object: {path.name}")
+    return value
+
+
+def confined(root: Path, relative: Any, prefix: tuple[str, ...]) -> Path:
+    if not isinstance(relative, str):
+        raise GenerationError("artifact path must be relative text")
+    rel = Path(relative)
+    if rel.is_absolute() or ".." in rel.parts or rel.parts[:len(prefix)] != prefix:
+        raise GenerationError("artifact path escapes its required directory")
+    candidate = root / ".pixsembly" / rel
+    boundary = (root / ".pixsembly").resolve()
+    try:
+        candidate.resolve().relative_to(boundary)
+    except ValueError as exc:
+        raise GenerationError("artifact destination escapes through a link") from exc
+    return candidate
+
+
+def validate_manifest(value: dict[str, Any]) -> None:
+    approval = value.get("approval")
+    if (not isinstance(approval, dict) or approval.get("required") is not True
+            or approval.get("status") != "approved" or approval.get("approved_by") != "user"):
+        raise GenerationError("asset manifest approval is required")
+    if not isinstance(value.get("outputs"), list) or not isinstance(value.get("errors"), list):
+        raise GenerationError("asset manifest has malformed records")
+
+
+def requests_for(root: Path, plan: dict[str, Any], manifest: dict[str, Any]) -> list[dict[str, Any]]:
+    if plan.get("schema_version") != "1.0" or plan.get("stage") != "assets" or not isinstance(plan.get("screens"), list):
+        raise GenerationError("unsupported assets plan")
+    prompt_records: dict[tuple[str, str], dict[str, Any]] = {}
+    for item in manifest["outputs"]:
+        if not isinstance(item, dict):
+            raise GenerationError("malformed manifest output")
+        if "path" in item:
+            path = item["path"]
+            if not isinstance(path, str) or Path(path).is_absolute() or ".." in Path(path).parts:
+                raise GenerationError("malformed manifest output path")
+        if "checksum" in item and not SHA.fullmatch(str(item["checksum"])):
+            raise GenerationError("malformed manifest output checksum")
+        if item.get("kind") == "asset_prompt" and item.get("status") == "completed":
+            key = (str(item.get("screen_id", "dashboard")), str(item.get("asset_id", "")))
+            prompt_records[key] = item
+    result = []
+    seen: set[tuple[str, str]] = set()
+    for screen in plan["screens"]:
+        if not isinstance(screen, dict) or not SAFE.fullmatch(str(screen.get("id", ""))) or not isinstance(screen.get("assets"), list):
+            raise GenerationError("malformed screen")
+        screen_id = screen["id"]
+        for asset in screen["assets"]:
+            if not isinstance(asset, dict) or not SAFE.fullmatch(str(asset.get("id", ""))):
+                raise GenerationError("malformed asset")
+            if asset.get("status") != "confirmed":
+                continue
+            required = {"id", "label", "category", "status", "directive", "rationale", "storage", "reference_crop", "history"}
+            if not required.issubset(asset):
+                raise GenerationError("confirmed asset is missing required fields")
+            asset_id = asset["id"]; key = (screen_id, asset_id)
+            if key in seen:
+                raise GenerationError("duplicate confirmed asset")
+            seen.add(key)
+            record = prompt_records.get(key)
+            if record is None:
+                # Older prompt writers omitted screen_id; asset ids are globally unique.
+                matches = [v for (s, a), v in prompt_records.items() if a == asset_id]
+                if len(matches) != 1:
+                    raise GenerationError(f"approved prompt record missing for {asset_id}")
+                record = matches[0]
+            expected_prompt = f"assets/prompts/{screen_id}/{asset_id}.md"
+            if record.get("path") != expected_prompt or not SHA.fullmatch(str(record.get("checksum", ""))):
+                raise GenerationError("prompt contract is malformed")
+            prompt_path = confined(root, record["path"], ("assets", "prompts", screen_id))
+            reference_path = confined(root, asset.get("reference_crop"), ("assets", "refs", screen_id))
+            if not prompt_path.is_file() or checksum(prompt_path) != record["checksum"]:
+                raise GenerationError(f"prompt checksum mismatch for {asset_id}")
+            if not reference_path.is_file():
+                raise GenerationError(f"reference crop missing for {asset_id}")
+            output_rel = f"assets/raw/{screen_id}/{asset_id}.png"
+            output = confined(root, output_rel, ("assets", "raw", screen_id))
+            metadata = output.with_suffix(".png.json")
+            if output.exists() or metadata.exists():
+                raise GenerationError(f"raw artifact already exists for {asset_id}")
+            result.append({"screen_id": screen_id, "asset_id": asset_id, "prompt_path": prompt_path,
+                           "prompt_checksum": record["checksum"], "reference_path": reference_path,
+                           "reference_checksum": checksum(reference_path), "output": output, "output_rel": output_rel})
+    return result
+
+
+def atomic_manifest(path: Path, value: dict[str, Any]) -> None:
+    temporary = path.with_name("." + path.name + ".tmp")
+    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    temporary.replace(path)
+
+
+def run(args: argparse.Namespace) -> int:
+    root = Path(args.project_root).expanduser().resolve()
+    asset_root = root / ".pixsembly/assets"
+    manifest_path = asset_root / "manifest.json"
+    manifest = read_object(manifest_path); validate_manifest(manifest)
+    jobs = requests_for(root, read_object(asset_root / "assets-plan.json"), manifest)
+    if args.dry_run:
+        print(json.dumps({"dry_run": True, "requests": [{"screen_id": j["screen_id"], "asset_id": j["asset_id"],
+              "prompt": str(j["prompt_path"]), "reference_crop": str(j["reference_path"]), "output": str(j["output"])} for j in jobs]}, indent=2))
+        return 0
+    txn = Path(tempfile.mkdtemp(prefix=".raw-assets-txn-", dir=asset_root))
+    staged = []
+    try:
+        for job in jobs:
+            last_error = None
+            for attempt in range(1, args.max_attempts + 1):
+                try:
+                    image, mime, provider, model = generate_raw(prompt=job["prompt_path"].read_text(encoding="utf-8").strip(),
+                        reference_path=job["reference_path"], model=args.model, provider=args.provider,
+                        api_key=args.api_key, base_url=args.base_url)
+                    break
+                except Exception:
+                    last_error = "provider request failed (details redacted)"
+            else:
+                raise GenerationError(f"{job['asset_id']}: {last_error}")
+            staged_image = txn / f"{job['screen_id']}--{job['asset_id']}.png"; staged_image.write_bytes(image)
+            metadata_value = {"schema_version": "1.0", "state": "generated_raw", "attempts": attempt,
+                "screen_id": job["screen_id"], "asset_id": job["asset_id"], "prompt_path": job["prompt_path"].relative_to(root / ".pixsembly").as_posix(),
+                "prompt_checksum": job["prompt_checksum"], "reference_crop": job["reference_path"].relative_to(root / ".pixsembly").as_posix(),
+                "reference_checksum": job["reference_checksum"], "provider": provider, "model": model, "mime_type": mime,
+                "output_path": job["output_rel"], "output_checksum": checksum(staged_image)}
+            staged_meta = staged_image.with_suffix(".png.json"); staged_meta.write_text(json.dumps(metadata_value, indent=2) + "\n")
+            staged.append((job, staged_image, staged_meta, metadata_value))
+        promoted: list[Path] = []
+        old_manifest = manifest_path.read_bytes()
+        try:
+            for job, image, meta, value in staged:
+                job["output"].parent.mkdir(parents=True, exist_ok=True)
+                image.replace(job["output"]); promoted.append(job["output"])
+                destination_meta = job["output"].with_suffix(".png.json"); meta.replace(destination_meta); promoted.append(destination_meta)
+                manifest["outputs"].append({"kind": "asset_raw", "status": "completed", "state": "generated_raw",
+                    "screen_id": job["screen_id"], "asset_id": job["asset_id"], "path": job["output_rel"], "checksum": value["output_checksum"],
+                    "provider": value["provider"], "model": value["model"], "attempts": value["attempts"]})
+            atomic_manifest(manifest_path, manifest)
+        except Exception:
+            for path in reversed(promoted):
+                path.unlink(missing_ok=True)
+            manifest_path.write_bytes(old_manifest)
+            raise
+        return 0
+    except GenerationError as exc:
+        text = str(exc)
+        asset_id = text.split(":", 1)[0] if ":" in text else "batch"
+        manifest["errors"].append({"stage": "generation", "asset_id": asset_id, "state": "failed",
+                                   "attempts": args.max_attempts, "message": "provider request failed (details redacted)"})
+        atomic_manifest(manifest_path, manifest)
+        raise
+    finally:
+        shutil.rmtree(txn, ignore_errors=True)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Generate confirmed raw image assets.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    command = sub.add_parser("generate-assets")
+    command.add_argument("--project-root", required=True); command.add_argument("--model", default="gpt-image-2")
+    command.add_argument("--provider", default=""); command.add_argument("--api-key", default="", help=argparse.SUPPRESS)
+    command.add_argument("--base-url", default="", help=argparse.SUPPRESS); command.add_argument("--dry-run", action="store_true")
+    command.add_argument("--max-attempts", type=int, choices=range(1, 4), default=2)
+    return parser
+
+
+def cli_main(argv: list[str] | None = None) -> int:
+    try:
+        return run(build_parser().parse_args(argv))
+    except (GenerationError, OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr); return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(cli_main())
