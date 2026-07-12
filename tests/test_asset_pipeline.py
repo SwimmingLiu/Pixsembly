@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+import subprocess
 from pathlib import Path
 from unittest import mock
 
@@ -413,13 +414,13 @@ class AssetPromptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp); _, manifest_path = self.write_workspace(root); before = manifest_path.read_bytes()
             original = self.prompts.promote_artifact; raced = False
-            def race(staged, destination):
+            def race(staged, destination, transaction_fd):
                 nonlocal raced
                 if not raced:
                     destination.parent.mkdir(parents=True, exist_ok=True)
                     destination.write_text("owner\n")
                     raced = True
-                return original(staged, destination)
+                return original(staged, destination, transaction_fd)
             with mock.patch.object(self.prompts, "promote_artifact", side_effect=race):
                 self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 1)
             self.assertEqual((root / ".pixsembly/assets/prompts/dashboard/glass-orb.md").read_text(), "owner\n")
@@ -475,7 +476,7 @@ class AssetPromptTests(unittest.TestCase):
         failures = (
             mock.patch.object(self.prompts, "select_key_color", return_value={"status": "no_safe_key_color", "candidates": []}),
             mock.patch.object(self.prompts, "validate_background_contract", side_effect=self.prompts.AssetPromptError("schema")),
-            mock.patch.object(self.prompts.tempfile, "mkdtemp", side_effect=OSError("mkdtemp")),
+            mock.patch.object(self.prompts.os, "mkdir", side_effect=OSError("mkdir")),
         )
         for failure in failures:
             with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
@@ -485,6 +486,35 @@ class AssetPromptTests(unittest.TestCase):
                 self.assertEqual(len(list(Path("/dev/fd").iterdir())), before)
                 self.assertEqual(self.prompts._PUBLICATION_DIR_FDS, {})
 
+    def test_staging_directory_is_on_opened_assets_filesystem(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self.write_workspace(root); observed = []
+            original = self.prompts.promote_artifact
+            def inspect(staged_name, destination, transaction_fd):
+                observed.append((os.fstat(transaction_fd).st_dev, os.stat(root / ".pixsembly/assets").st_dev))
+                return original(staged_name, destination, transaction_fd)
+            with mock.patch.object(self.prompts, "promote_artifact", side_effect=inspect):
+                self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 0)
+            self.assertTrue(observed); self.assertTrue(all(left == right for left, right in observed))
+
+    def test_real_draft_202012_validator_accepts_produced_and_rejects_negatives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); self.write_workspace(root)
+            self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 0)
+            valid_path = root / ".pixsembly/assets/background-contracts/dashboard/glass-orb.json"
+            valid = json.loads(valid_path.read_text()); schema = ROOT / "schemas/background-contract.schema.json"
+            self.assertEqual(subprocess.run(["check-jsonschema", "--schemafile", str(schema), str(valid_path)], capture_output=True).returncode, 0)
+            mutations = [
+                lambda v: v["candidates"].__setitem__(1, {**v["candidates"][1], "color": v["candidates"][0]["color"]}),
+                lambda v: v.update(selected_color="#123456"),
+                lambda v: v.update(selected_color=next(c["color"] for c in v["candidates"] if c["decision"] != "selected")),
+                lambda v: v.update(unexpected=True),
+                lambda v: v["candidates"][0].update(minimum_delta_e="far"),
+            ]
+            for index, mutate in enumerate(mutations):
+                invalid = json.loads(json.dumps(valid)); mutate(invalid); path = root / f"invalid-{index}.json"; path.write_text(json.dumps(invalid))
+                self.assertNotEqual(subprocess.run(["check-jsonschema", "--schemafile", str(schema), str(path)], capture_output=True).returncode, 0)
+
     def test_prompt_contract_publication_rolls_back_both_on_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -493,12 +523,12 @@ class AssetPromptTests(unittest.TestCase):
             Image.open(ASSET_FIXTURES / "key-color-selection.png").save(crop)
             original = self.prompts.promote_artifact
             calls = 0
-            def fail_second(staged, destination):
+            def fail_second(staged, destination, transaction_fd):
                 nonlocal calls
                 calls += 1
                 if calls == 2:
                     raise OSError("publication failed")
-                return original(staged, destination)
+                return original(staged, destination, transaction_fd)
             with mock.patch.object(self.prompts, "promote_artifact", side_effect=fail_second):
                 self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 1)
             self.assertFalse((root / ".pixsembly/assets/prompts/dashboard/glass-orb.md").exists())
@@ -852,10 +882,10 @@ class AssetPromptTestsContinued(unittest.TestCase):
             original = self.prompts.promote_prompt
             calls = 0
 
-            def fail_second(staged, destination):
+            def fail_second(staged, destination, transaction_fd):
                 nonlocal calls
                 calls += 1
-                result = original(staged, destination)
+                result = original(staged, destination, transaction_fd)
                 if calls == 2:
                     raise OSError("injected later promotion failure")
                 return result
@@ -874,11 +904,11 @@ class AssetPromptTestsContinued(unittest.TestCase):
             before_manifest = manifest_path.read_bytes()
             original = self.prompts.atomic_write
 
-            def fail_manifest(path, content):
+            def fail_manifest(path, content, context):
                 if path.resolve() == manifest_path.resolve():
-                    original(path, content)
+                    original(path, content, context)
                     raise OSError("injected manifest failure")
-                return original(path, content)
+                return original(path, content, context)
 
             with mock.patch.object(self.prompts, "atomic_write", side_effect=fail_manifest):
                 self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 1)

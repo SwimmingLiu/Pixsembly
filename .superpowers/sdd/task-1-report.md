@@ -190,3 +190,32 @@ OK
 - The outer `finally` now covers every post-root-open operation. Validation, `no_safe_key_color`, schema validation, and transaction-directory creation failures all assert unchanged `/dev/fd` counts and empty publication descriptor state.
 - `selected_color` is an exact six-value enum. Committed negative producer/schema tests cover `#123456`, duplicate/missing palette membership, selected-color mismatch, extra fields, and malformed evidence, while a produced artifact is validated positively.
 - Draft 2020-12 metaschema and produced/negative artifact validation evidence from the prior cycle remains applicable; the stricter enum was included in the final schema exercised by the 93-test suite.
+
+## Third review-fix cycle
+
+RED command:
+
+```text
+rtk python3 -m unittest tests.test_asset_pipeline.AssetPromptTests.test_staging_directory_is_on_opened_assets_filesystem tests.test_asset_pipeline.AssetPromptTests.test_real_draft_202012_validator_accepts_produced_and_rejects_negatives -v
+```
+
+RED result: `Ran 2 tests`; staging test failed because `promote_artifact` had no transaction-directory descriptor. The real Draft 2020-12 validator test passed independently.
+
+GREEN command:
+
+```text
+rtk python3 -m unittest tests.test_asset_pipeline tests.test_contracts tests.test_skill_layout -v
+```
+
+GREEN result:
+
+```text
+Ran 95 tests in 1.760s
+OK
+```
+
+Final changes:
+
+- Staging uses a cryptographically unique directory created descriptor-relatively under the already-open `assets_fd`, opened with `O_DIRECTORY|O_NOFOLLOW`. Staged files use `O_CREAT|O_EXCL|O_NOFOLLOW`; promotion links from the transaction fd to destination fd, so source and destination are on the same opened filesystem and `EXDEV` is architecturally excluded. Cleanup unlinks and removes only through those descriptors.
+- Committed tests invoke the real `check-jsonschema` Draft 2020-12 validator without skips for a produced contract and duplicate/missing palette, arbitrary selected color, selected mismatch, extra field, and malformed evidence negatives.
+- Manifest expected/written inode identities now live only in a per-run context passed to atomic write and rollback helpers. `_EXPECTED_MANIFEST_IDENTITY` and `_MANIFEST_WRITTEN_IDENTITY` module globals were removed.
