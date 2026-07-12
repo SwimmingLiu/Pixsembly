@@ -715,8 +715,8 @@ class AssetGenerationTests(unittest.TestCase):
         value=json.loads(manifest_path.read_text()); contract=next(r for r in value["outputs"] if r.get("kind")=="background_contract" and r.get("asset_id")==asset_id)
         failure=next((r for r in value["outputs"] if r.get("kind")=="raw_generation_failure" and r.get("asset_id")==asset_id),None)
         if failure is None:
-            failure_path=manifest_path.parent/"raw-failures/dashboard"/f"{asset_id}.a{prior}.json"; failure_path.parent.mkdir(parents=True,exist_ok=True); failure_path.write_text(json.dumps({"schema_version":"1.0","screen_id":"dashboard","asset_id":asset_id,"contract_path":contract["path"],"contract_checksum":contract["checksum"],"contract_revision":1,"candidate":"#ff00ff","raw_attempt_count":prior,"failure_code":"provider_exhausted","raw_checksum":None,"details":"details redacted"}))
-            failure={"kind":"raw_generation_failure","status":"completed","screen_id":"dashboard","asset_id":asset_id,"path":f"assets/raw-failures/dashboard/{asset_id}.a{prior}.json","checksum":self.generator.checksum(failure_path)}; value["outputs"].append(failure)
+            failure_path=manifest_path.parent/"raw-failures/dashboard"/f"{asset_id}.a{prior}.{'1'*32}.json"; failure_path.parent.mkdir(parents=True,exist_ok=True); failure_path.write_text(json.dumps({"schema_version":"1.0","screen_id":"dashboard","asset_id":asset_id,"contract_path":contract["path"],"contract_checksum":contract["checksum"],"contract_revision":1,"candidate":"#ff00ff","raw_attempt_count":prior,"failure_code":"provider_exhausted","raw_checksum":None,"details":"details redacted"}))
+            failure={"kind":"raw_generation_failure","status":"completed","screen_id":"dashboard","asset_id":asset_id,"path":f"assets/raw-failures/dashboard/{asset_id}.a{prior}.{'1'*32}.json","checksum":self.generator.checksum(failure_path)}; value["outputs"].append(failure)
         root=manifest_path.parent; old=json.loads((root/"background-contracts/dashboard"/f"{asset_id}.r1.json").read_text()); prompt=root/"prompts/dashboard"/f"{asset_id}.r2.md"; prompt.write_text(f"Render {asset_id} on cyan.\n")
         new=json.loads(json.dumps(old)); new.update(revision=2,selected_color="#00ffff",prompt_path=f"assets/prompts/dashboard/{asset_id}.r2.md",prompt_checksum=self.generator.checksum(prompt))
         for candidate in new["candidates"]: candidate["decision"]="selected" if candidate["color"]=="#00ffff" else "rejected"
@@ -759,26 +759,39 @@ class AssetGenerationTests(unittest.TestCase):
                 with mock.patch.object(self.generator,"generate_raw") as call: self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),1)
                 call.assert_not_called()
 
-    def test_failure_publication_rolls_back_only_its_created_inode(self):
+    def test_failure_publication_fault_orphans_are_unique_and_nonblocking(self):
         for fault in ("write","fsync"):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
                 root=Path(tmp); manifest_path=self.write_workspace(root); manifest=json.loads(manifest_path.read_text()); contract_record=next(r for r in manifest["outputs"] if r.get("kind")=="background_contract" and r.get("asset_id")=="glass-orb"); contract_path=root/".pixsembly"/contract_record["path"]
                 job={"root":root,"screen_id":"dashboard","asset_id":"glass-orb","attempts":1,"failure_code":"provider_exhausted","contract_path":contract_path,"contract_checksum":contract_record["checksum"],"contract":json.loads(contract_path.read_text())}; assets_fd=self.generator.open_assets_fd(root)
-                target=root/".pixsembly/assets/raw-failures/dashboard/glass-orb.a1.json"
+                directory=root/".pixsembly/assets/raw-failures/dashboard"
                 try:
                     patcher=mock.patch.object(self.generator,"write_all",side_effect=OSError("fault")) if fault=="write" else mock.patch.object(self.generator.os,"fsync",side_effect=OSError("fault"))
                     with patcher, self.assertRaises(OSError): self.generator.publish_failure(assets_fd,manifest,job)
-                    self.assertFalse(target.exists()); self.generator.publish_failure(assets_fd,manifest,job); self.assertTrue(target.exists())
+                    first=set(directory.glob("*.json")); self.assertEqual(len(first),1); self.assertFalse(any(r.get("kind")=="raw_generation_failure" for r in manifest["outputs"])); self.generator.publish_failure(assets_fd,manifest,job); second=set(directory.glob("*.json")); self.assertEqual(len(second),2); self.assertTrue(first < second)
                 finally: os.close(assets_fd)
 
     def test_failure_publication_does_not_unlink_racing_victim(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp); manifest_path=self.write_workspace(root); manifest=json.loads(manifest_path.read_text()); record=next(r for r in manifest["outputs"] if r.get("kind")=="background_contract" and r.get("asset_id")=="glass-orb"); contract_path=root/".pixsembly"/record["path"]; job={"root":root,"screen_id":"dashboard","asset_id":"glass-orb","attempts":1,"failure_code":"provider_exhausted","contract_path":contract_path,"contract_checksum":record["checksum"],"contract":json.loads(contract_path.read_text())}; assets_fd=self.generator.open_assets_fd(root); target=root/".pixsembly/assets/raw-failures/dashboard/glass-orb.a1.json"
+            root=Path(tmp); manifest_path=self.write_workspace(root); manifest=json.loads(manifest_path.read_text()); record=next(r for r in manifest["outputs"] if r.get("kind")=="background_contract" and r.get("asset_id")=="glass-orb"); contract_path=root/".pixsembly"/record["path"]; job={"root":root,"screen_id":"dashboard","asset_id":"glass-orb","attempts":1,"failure_code":"provider_exhausted","contract_path":contract_path,"contract_checksum":record["checksum"],"contract":json.loads(contract_path.read_text())}; assets_fd=self.generator.open_assets_fd(root); target=root/".pixsembly/assets/raw-failures/dashboard"/f"glass-orb.a1.{'2'*32}.json"
             def race(fd,content): target.unlink(); target.write_bytes(b"victim"); raise OSError("fault")
             try:
-                with mock.patch.object(self.generator,"write_all",side_effect=race), self.assertRaises(OSError): self.generator.publish_failure(assets_fd,manifest,job)
+                with mock.patch.object(self.generator.secrets,"token_hex",return_value="2"*32), mock.patch.object(self.generator,"write_all",side_effect=race), self.assertRaises(OSError): self.generator.publish_failure(assets_fd,manifest,job)
                 self.assertEqual(target.read_bytes(),b"victim")
             finally: os.close(assets_fd)
+
+    def test_failure_manifest_commit_failure_leaves_non_authoritative_unique_orphan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); manifest=self.write_workspace(root); original_bytes=manifest.read_bytes(); real_atomic=self.generator.atomic_manifest
+            def fail_authority(path,value):
+                if any(r.get("kind")=="raw_generation_failure" for r in value.get("outputs",[]) if isinstance(r,dict)): raise OSError("manifest authority commit failed")
+                return real_atomic(path,value)
+            args=self.generator.build_parser().parse_args(["generate-assets","--project-root",str(root)])
+            with mock.patch.object(self.generator,"generate_raw",side_effect=RuntimeError("provider failed")), mock.patch.object(self.generator,"atomic_manifest",side_effect=fail_authority), self.assertRaisesRegex(OSError,"authority commit failed"): self.generator.run(args)
+            disk=json.loads(manifest.read_text()); self.assertFalse(any(r.get("kind")=="raw_generation_failure" for r in disk["outputs"])); directory=root/".pixsembly/assets/raw-failures/dashboard"; first=set(directory.glob("*.json")); self.assertEqual(len(first),1)
+            manifest.write_bytes(original_bytes)
+            with mock.patch.object(self.generator,"generate_raw",side_effect=RuntimeError("provider failed")): self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),1)
+            disk=json.loads(manifest.read_text()); authoritative=next(r for r in disk["outputs"] if r.get("kind")=="raw_generation_failure"); second=set(directory.glob("*.json")); self.assertEqual(len(second),2); self.assertTrue(first < second); self.assertNotEqual(root/".pixsembly"/authoritative["path"],next(iter(first)))
 
     def test_generation_lock_rejects_non_regular_entries(self):
         for kind in ("fifo","directory"):

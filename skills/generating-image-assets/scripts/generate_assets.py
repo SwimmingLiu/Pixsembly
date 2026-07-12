@@ -120,19 +120,12 @@ def publish_failure(assets_fd: int, manifest: dict[str, Any], job: dict[str, Any
             try: os.mkdir(component,0o700,dir_fd=current)
             except FileExistsError: pass
             next_fd=os.open(component,os.O_RDONLY|os.O_DIRECTORY|getattr(os,"O_NOFOLLOW",0),dir_fd=current); os.close(current); current=next_fd
-        attempt=job.get("attempts",0); name=f"{job['asset_id']}.a{attempt}.json"
+        attempt=job.get("attempts",0); name=f"{job['asset_id']}.a{attempt}.{secrets.token_hex(16)}.json"
         relative=f"assets/raw-failures/{job['screen_id']}/{name}"
         value={"schema_version":"1.0","screen_id":job["screen_id"],"asset_id":job["asset_id"],"contract_path":job["contract_path"].relative_to(job["root"] / ".pixsembly").as_posix(),"contract_checksum":job["contract_checksum"],"contract_revision":job["contract"]["revision"],"candidate":job["contract"]["selected_color"],"raw_attempt_count":attempt,"failure_code":job.get("failure_code","provider_exhausted"),"raw_checksum":job.get("raw_checksum"),"details":"details redacted"}
         content=(json.dumps(value,sort_keys=True,separators=(",",":"))+"\n").encode(); fd=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o400,dir_fd=current)
-        created=os.fstat(fd)
         try:
             write_all(fd,content); os.fsync(fd)
-        except Exception:
-            try:
-                visible=os.stat(name,dir_fd=current,follow_symlinks=False)
-                if (visible.st_dev,visible.st_ino)==(created.st_dev,created.st_ino): os.unlink(name,dir_fd=current)
-            except FileNotFoundError: pass
-            raise
         finally: os.close(fd)
         manifest["outputs"].append({"kind":"raw_generation_failure","status":"completed","screen_id":job["screen_id"],"asset_id":job["asset_id"],"path":relative,"checksum":checksum_bytes(content)})
     finally: os.close(current)
@@ -511,10 +504,7 @@ def _run_open(args: argparse.Namespace, root: Path, assets_fd: int) -> int:
         manifest["errors"].append({"stage": "generation", "asset_id": asset_id, "state": "failed",
                                    "attempts": actual_attempts, "failure_code": next((job.get("failure_code") for job in jobs if job.get("failure_code")), "generation_failed"),
                                    "message": "asset generation failed (details redacted)"})
-        try:
-            atomic_manifest(manifest_path, manifest)
-        except Exception:
-            pass
+        atomic_manifest(manifest_path, manifest)
         raise GenerationError("asset generation failed (details redacted)") from None
     finally:
         for fd in held_input_fds:

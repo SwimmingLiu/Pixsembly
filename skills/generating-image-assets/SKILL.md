@@ -34,8 +34,10 @@ python3 skills/generating-image-assets/scripts/generate_assets.py generate-asset
 ```
 
 A provider-exhaustion or background-validation failure stops without publishing a
-completed raw asset. It publishes an immutable, checksum-bound
-`raw_generation_failure` record containing only the failed screen/asset contract,
+completed raw asset. It writes a cryptographically unique immutable failure artifact;
+that file becomes logically authoritative only when a checksum-bound
+`raw_generation_failure` manifest record commits successfully. An unreferenced orphan
+is untrusted and cannot block a later unique publication. The artifact contains only the failed screen/asset contract,
 revision, candidate, cumulative attempt count, failure code, optional raw checksum,
 and redacted details.
 It is never implicit retry authority. Interactive retry requires recorded user approval

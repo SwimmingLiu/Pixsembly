@@ -201,7 +201,7 @@ OK
 
 - Retry authority now requires exactly one completed manifest failure output matching both its immutable path and checksum. Missing, duplicate, path/checksum conflict, and non-completed evidence stop before provider work; fully distinct later attempt history remains valid for split budgets.
 - The failure artifact validator is closed and typed: positive non-boolean attempt/revision integers, full lowercase SHA-256 values, exact producer failure-code enum, redacted details, and exact screen, asset, contract path/checksum/revision, candidate, and attempt bindings.
-- Failure publication records the created inode identity. Write/fsync faults unlink only if the visible fd-relative name is still that inode, allowing a clean retry while preserving a racing replacement victim.
+- This review initially used identity-checked rollback for partial failure artifacts; the final transactional-authority review below supersedes that design with unique, never-deleted untrusted orphans.
 - The fd-relative `O_NOFOLLOW` generation lock is verified as a regular file with `fstat` before `flock`.
 
 Final covering evidence:
@@ -209,5 +209,19 @@ Final covering evidence:
 ```text
 rtk python3 -m unittest tests.test_asset_pipeline tests.test_image_providers tests.test_end_to_end tests.test_contracts tests.test_skill_layout
 Ran 147 tests in 5.176s
+OK
+```
+
+## Final transactional-authority remediation (2026-07-13)
+
+Failure candidates now use descriptor-relative `O_EXCL` names containing the cumulative attempt and a 128-bit nonce. No failure-path code unlinks them. A candidate becomes retry authority only through an exact completed `raw_generation_failure` path/checksum record in a successfully committed manifest; unique unreferenced write/fsync or manifest-commit orphans remain untrusted and cannot collide with later publication.
+
+The failure-manifest commit is no longer swallowed. Fault injection proves the error propagates, the durable manifest contains no completed failure record, a later publication chooses a different unique name, a racing replacement is never deleted, and an orphan alone cannot authorize retry.
+
+Final covering evidence:
+
+```text
+rtk python3 -m unittest tests.test_asset_pipeline tests.test_image_providers tests.test_end_to_end tests.test_contracts tests.test_skill_layout
+Ran 148 tests in 6.144s
 OK
 ```
