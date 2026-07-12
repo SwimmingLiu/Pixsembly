@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SKILL = ROOT / "skills/verifying-visual-fidelity"
 COMPARE_SCRIPT = SKILL / "scripts/compare_mockup.py"
 LOOP_SCRIPT = SKILL / "scripts/verification_loop.py"
+FRONTEND_SCRIPT = ROOT / "skills/generating-frontend/scripts/generate_frontend.py"
 FIXTURES = ROOT / "tests/fixtures/visual"
 
 
@@ -83,8 +84,35 @@ class ComparisonTests(unittest.TestCase):
                 result = self.module.compare(reference, candidate, run)
                 self.assertEqual([item["category"] for item in result["differences"]], [kind])
                 correction = json.loads(Path(result["artifacts"]["corrections"]).read_text())
-                self.assertEqual(set(correction["styles"]), {"page"})
+                self.assertEqual(set(correction["styles"]), {"$root"})
                 self.assertIn(kind, correction["evidence"])
+
+    def test_combined_difference_emits_all_independently_measured_categories(self):
+        with project_run() as (root, run):
+            reference = Image.new("RGBA", (50, 50), "white")
+            candidate = Image.new("RGBA", (50, 50), "white")
+            ImageDraw.Draw(reference).rectangle((8, 8, 32, 32), fill="black")
+            ImageDraw.Draw(candidate).ellipse((14, 8, 40, 34), fill="red")
+            a, b = root / "reference.png", root / "candidate.png"
+            reference.save(a); candidate.save(b)
+            result = self.module.compare(a, b, run)
+            self.assertEqual({item["category"] for item in result["differences"]}, {"geometry", "color", "asset"})
+
+    def test_visual_corrections_root_selector_applies_to_real_ir_root_id(self):
+        frontend = load_module("frontend_integration", FRONTEND_SCRIPT)
+        with project_run() as (root, run):
+            reference, candidate = pair(root, "geometry")
+            result = self.module.compare(reference, candidate, run)
+            corrections = json.loads(Path(result["artifacts"]["corrections"]).read_text())
+            ir = {
+                "screen": {"name": "Home"}, "design_tokens": {}, "breakpoints": [], "asset_bindings": [],
+                "component_tree": {"id": "home-page", "type": "page", "children": []},
+            }
+            target = root / "frontend"
+            frontend.generate(ir, target, "html", corrections)
+            css = (target / "src/styles/pixsembly.css").read_text()
+            self.assertIn('[data-component-id="home-page"]', css)
+            self.assertIn("transform: translate(-4px, 0px)", css)
 
     def test_candidate_is_normalized_to_reference_dimensions(self):
         with project_run() as (root, run):
@@ -128,6 +156,22 @@ class ComparisonTests(unittest.TestCase):
                 self.module.compare(FIXTURES / "reference.png", FIXTURES / "matching.png", run)
             self.assertEqual(victim.read_text(), "owned")
 
+    def test_directory_substitution_race_uses_open_inode_and_rejects_publish(self):
+        with project_run() as (root, run):
+            moved = root / "opened-run"
+            victim = root / "victim-dir"
+            victim.mkdir()
+
+            def substitute(path):
+                path.rename(moved)
+                path.symlink_to(victim, target_is_directory=True)
+
+            self.module._TEST_AFTER_OPEN_HOOK = substitute
+            with self.assertRaisesRegex(RuntimeError, "changed during verification"):
+                self.module.compare(FIXTURES / "reference.png", FIXTURES / "matching.png", run)
+            self.assertEqual(list(victim.iterdir()), [])
+            self.assertTrue((moved / "candidate.png").is_file())
+
 
 class StopPolicyTests(unittest.TestCase):
     def setUp(self):
@@ -164,8 +208,12 @@ class StopPolicyTests(unittest.TestCase):
 class SkillBehaviorTests(unittest.TestCase):
     def test_with_skill_measures_routes_corrections_and_stops_without_edits(self):
         text = (ROOT / "tests/skill_behavior/verifying-visual-fidelity/with-skill.md").read_text().lower()
-        for phrase in ("measure", "report", "terminal condition", "never edits frontend", "visual_corrections", "generating-frontend"):
+        for phrase in ("measure", "report", "terminal condition", "visual_corrections", "generating-frontend", "15/15"):
             self.assertIn(phrase, text)
+        self.assertEqual(text.count("## sample "), 5)
+        baseline = (ROOT / "tests/skill_behavior/verifying-visual-fidelity/baseline.md").read_text().lower()
+        self.assertEqual(baseline.count("## sample "), 5)
+        self.assertIn("1/15", baseline)
 
     def test_capture_reports_missing_cli_or_chromium(self):
         script = SKILL / "scripts/capture_page.sh"

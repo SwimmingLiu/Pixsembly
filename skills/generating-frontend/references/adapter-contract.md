@@ -1,6 +1,6 @@
 # Internal adapter contract
 
-All adapters consume the same validated UI IR and optional correction object. Corrections may contain `text` (component ID to replacement text) and `styles` (component ID to CSS declarations); the input IR remains immutable.
+All adapters consume the same validated UI IR and optional correction object. Corrections may contain `text` (component ID to replacement text) and `styles` (component ID to CSS declarations); the input IR remains immutable. The reserved component selector `$root` resolves to `component_tree.id`, allowing verifier corrections to target any screen root without knowing its concrete ID.
 
 | Adapter | Detection evidence | Page output |
 |---|---|---|

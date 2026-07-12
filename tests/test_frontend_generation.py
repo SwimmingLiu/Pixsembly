@@ -138,6 +138,15 @@ class GenerationTests(unittest.TestCase):
         self.assertIn("gap: 32px", css)
         self.assertEqual(json.dumps(ir, sort_keys=True), original)
 
+    def test_reserved_root_correction_targets_actual_component_tree_id(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory)
+            module.generate(sample_ir(), target, "html", {"text": {}, "styles": {"$root": {"transform": "translate(2px, 0px)"}}})
+            css = (target / "src/styles/pixsembly.css").read_text()
+        self.assertIn('[data-component-id="home-page"]', css)
+        self.assertIn("transform: translate(2px, 0px)", css)
+
     def test_refuses_unowned_overwrite_and_reports_conflict(self):
         module = load_module()
         with tempfile.TemporaryDirectory() as directory:

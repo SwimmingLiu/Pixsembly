@@ -93,6 +93,11 @@ def _apply_corrections(ir: dict[str, Any], corrections: dict | None) -> tuple[di
     if not isinstance(text_changes, dict):
         raise FrontendGenerationError("corrections.text must be an object")
 
+    text_changes = dict(text_changes)
+    root_id = str(value["component_tree"].get("id", "component"))
+    if "$root" in text_changes:
+        text_changes[root_id] = text_changes.pop("$root")
+
     def visit(node: dict[str, Any]) -> None:
         node_id = node.get("id")
         if node_id in text_changes:
@@ -105,6 +110,9 @@ def _apply_corrections(ir: dict[str, Any], corrections: dict | None) -> tuple[di
     styles = corrections.get("styles", {})
     if not isinstance(styles, dict) or any(not isinstance(item, dict) for item in styles.values()):
         raise FrontendGenerationError("corrections.styles must map component IDs to declarations")
+    styles = copy.deepcopy(styles)
+    if "$root" in styles:
+        styles[root_id] = {**styles.pop("$root"), **styles.get(root_id, {})}
     return value, styles
 
 

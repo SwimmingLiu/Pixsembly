@@ -6,6 +6,7 @@ import io
 import json
 import math
 import os
+import stat
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,6 +16,7 @@ from PIL import Image, ImageChops, ImageEnhance, ImageOps, ImageStat
 
 BACKGROUND = (255, 255, 255, 255)
 ARTIFACT_NAMES = ("candidate.png", "diff.png", "heatmap.png", "report.json", "corrections.json")
+_TEST_AFTER_OPEN_HOOK = None
 
 
 def load_rgb(path: Path) -> Image.Image:
@@ -75,13 +77,15 @@ def _measure_differences(reference: Image.Image, candidate: Image.Image, pixel_d
         dx = (ref_box[0] if ref_box else 0) - (cand_box[0] if cand_box else 0)
         dy = (ref_box[1] if ref_box else 0) - (cand_box[1] if cand_box else 0)
         differences.append({"category": "geometry", "evidence": {"reference_bounds": ref_box, "candidate_bounds": cand_box, "area_delta": round(area_delta, 4)}, "styles": {"transform": f"translate({dx}px, {dy}px)"}})
-    elif mask_delta > 0.01:
+    if area_delta > 0.05 or (ref_box == cand_box and mask_delta > 0.01):
         differences.append({"category": "asset", "evidence": {"silhouette_pixel_ratio": round(mask_delta, 4)}, "styles": {"object-fit": "contain", "object-position": "center"}})
-    elif mean_abs(pixel_diff) > 0:
-        foreground = [pixel for pixel, marked in zip(_pixels(reference), _pixels(ref_mask)) if marked]
-        sampled = foreground[len(foreground) // 2] if foreground else reference.getpixel((0, 0))
-        color = "#%02x%02x%02x" % sampled
-        differences.append({"category": "color", "evidence": {"mean_abs_diff": round(mean_abs(pixel_diff), 3), "reference_sample": color}, "styles": {"color": color}})
+    ref_foreground = [pixel for pixel, marked in zip(_pixels(reference), _pixels(ref_mask)) if marked]
+    cand_foreground = [pixel for pixel, marked in zip(_pixels(candidate), _pixels(cand_mask)) if marked]
+    ref_sample = ref_foreground[len(ref_foreground) // 2] if ref_foreground else reference.getpixel((0, 0))
+    cand_sample = cand_foreground[len(cand_foreground) // 2] if cand_foreground else candidate.getpixel((0, 0))
+    if ref_sample != cand_sample:
+        color = "#%02x%02x%02x" % ref_sample
+        differences.append({"category": "color", "evidence": {"mean_abs_diff": round(mean_abs(pixel_diff), 3), "reference_sample": color, "candidate_sample": "#%02x%02x%02x" % cand_sample}, "styles": {"color": color}})
     return differences
 
 
@@ -94,48 +98,67 @@ def _correction_contract(differences: list[dict]) -> dict:
             category = item["category"]
             evidence[category] = item["evidence"]
             declarations.update(item["styles"])
-        styles["page"] = declarations
+        styles["$root"] = declarations
     return {"schema_version": "1.0", "kind": "visual_corrections", "text": {}, "styles": styles, "evidence": evidence}
 
 
-def _safe_run_dir(output_dir: Path) -> Path:
+def _open_child(parent_fd: int, name: str) -> int:
+    try:
+        os.mkdir(name, mode=0o755, dir_fd=parent_fd)
+    except FileExistsError:
+        pass
+    return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent_fd)
+
+
+def _safe_run_dir(output_dir: Path) -> tuple[Path, int]:
     cwd = Path.cwd().resolve()
     expected = cwd / ".pixsembly/verification/runs"
-    current = cwd
-    for part in (".pixsembly", "verification", "runs"):
-        current /= part
-        if current.is_symlink():
-            raise ValueError("verification/runs path must not contain symlinks")
-    expected.mkdir(parents=True, exist_ok=True)
     output = output_dir.absolute()
     if output.is_symlink():
         raise ValueError("verification run must not be a symlink")
     output = output.resolve(strict=False)
     if output.parent != expected or output.name in ("", ".", ".."):
         raise ValueError("output must be a direct child of .pixsembly/verification/runs")
-    output.mkdir(exist_ok=True)
-    for path in [output, *output.parents]:
-        if path == cwd.parent:
-            break
-        if path.is_symlink():
-            raise ValueError("verification output path contains a symlink")
-    for name in ARTIFACT_NAMES:
-        if (output / name).is_symlink():
-            raise ValueError(f"artifact destination is a symlink: {name}")
-    return output
+    descriptors: list[int] = []
+    try:
+        descriptor = os.open(cwd, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        descriptors.append(descriptor)
+        for part in (".pixsembly", "verification", "runs", output.name):
+            descriptor = _open_child(descriptor, part)
+            descriptors.append(descriptor)
+        for name in ARTIFACT_NAMES:
+            try:
+                info = os.stat(name, dir_fd=descriptor, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if stat.S_ISLNK(info.st_mode):
+                raise ValueError(f"artifact destination is a symlink: {name}")
+        for item in descriptors[:-1]:
+            os.close(item)
+        return output, descriptors[-1]
+    except Exception:
+        for item in descriptors:
+            try:
+                os.close(item)
+            except OSError:
+                pass
+        raise
 
 
-def _atomic_write(path: Path, data: bytes) -> None:
-    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+def _atomic_write(directory_fd: int, name: str, data: bytes) -> None:
+    temporary = f".{name}.{os.getpid()}.{os.urandom(6).hex()}"
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory_fd)
     try:
         with os.fdopen(descriptor, "wb") as stream:
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        os.replace(temporary, name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd)
     finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+        try:
+            os.unlink(temporary, dir_fd=directory_fd)
+        except FileNotFoundError:
+            pass
 
 
 def _png_bytes(image: Image.Image) -> bytes:
@@ -149,7 +172,7 @@ def compare(reference: Path, candidate: Path, output_dir: Path | None = None) ->
     if output_dir is None:
         run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         output_dir = Path.cwd() / ".pixsembly/verification/runs" / run_id
-    run = _safe_run_dir(Path(output_dir))
+    run, run_fd = _safe_run_dir(Path(output_dir))
     reference_image = load_rgb(reference)
     candidate_image = fit_to_reference(load_rgb(candidate), reference_image)
     difference = ImageChops.difference(reference_image, candidate_image)
@@ -163,12 +186,21 @@ def compare(reference: Path, candidate: Path, output_dir: Path | None = None) ->
         "differences": differences,
         "artifacts": {name: str(path) for name, path in paths.items()},
     }
-    _atomic_write(paths["candidate"], _png_bytes(candidate_image))
-    _atomic_write(paths["diff"], _png_bytes(difference))
-    _atomic_write(paths["heatmap"], _png_bytes(make_heatmap(difference)))
-    _atomic_write(paths["corrections"], (json.dumps(corrections, indent=2) + "\n").encode())
-    _atomic_write(paths["report"], (json.dumps(result, indent=2) + "\n").encode())
-    return result
+    try:
+        if _TEST_AFTER_OPEN_HOOK is not None:
+            _TEST_AFTER_OPEN_HOOK(run)
+        _atomic_write(run_fd, "candidate.png", _png_bytes(candidate_image))
+        _atomic_write(run_fd, "diff.png", _png_bytes(difference))
+        _atomic_write(run_fd, "heatmap.png", _png_bytes(make_heatmap(difference)))
+        _atomic_write(run_fd, "corrections.json", (json.dumps(corrections, indent=2) + "\n").encode())
+        _atomic_write(run_fd, "report.json", (json.dumps(result, indent=2) + "\n").encode())
+        opened = os.fstat(run_fd)
+        current = os.stat(run, follow_symlinks=False)
+        if (opened.st_dev, opened.st_ino) != (current.st_dev, current.st_ino):
+            raise RuntimeError("verification run directory changed during verification")
+        return result
+    finally:
+        os.close(run_fd)
 
 
 def main() -> int:
