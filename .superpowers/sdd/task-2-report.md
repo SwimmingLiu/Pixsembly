@@ -225,3 +225,17 @@ rtk python3 -m unittest tests.test_asset_pipeline tests.test_image_providers tes
 Ran 148 tests in 6.144s
 OK
 ```
+
+## Automatic failure reconciliation (2026-07-13)
+
+Each provider attempt now commits a closed pending `asset_raw` record containing its positive cumulative attempt, random 128-bit `attempt_id`, and exact derived failure-candidate path before the call. Under the existing assets lock, a later invocation with no authority for that expected candidate reads it with `O_NOFOLLOW`, validates the closed failure artifact and all attempt/contract/candidate/checksum bindings, commits exactly one completed failure output, and returns without provider work. Missing, malformed, path-mismatched, or duplicate pending state fails closed; unrelated unique orphans remain unauthorized.
+
+The manifest-commit fault regression no longer restores the manifest manually: the second invocation reconciles with zero provider calls, then a valid authorization performs exactly one retry.
+
+Final covering evidence:
+
+```text
+rtk python3 -m unittest tests.test_asset_pipeline tests.test_image_providers tests.test_end_to_end tests.test_contracts tests.test_skill_layout
+Ran 149 tests in 6.284s
+OK
+```

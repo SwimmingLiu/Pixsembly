@@ -40,6 +40,11 @@ that file becomes logically authoritative only when a checksum-bound
 is untrusted and cannot block a later unique publication. The artifact contains only the failed screen/asset contract,
 revision, candidate, cumulative attempt count, failure code, optional raw checksum,
 and redacted details.
+Before each provider call, the pending `asset_raw` record commits a 128-bit
+`attempt_id` and its exact `failure_candidate_path`. If failure authority could not
+commit, the next invocation validates and reconciles only that named candidate under
+the generation lock, without another provider call. Missing, malformed, mismatched,
+or duplicate pending state fails closed; unrelated orphans never gain authority.
 It is never implicit retry authority. Interactive retry requires recorded user approval
 for a new immutable prompt/background-contract revision; automatic retry
 requires an explicit configured budget and next approved candidate. Start a new

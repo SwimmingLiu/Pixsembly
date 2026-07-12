@@ -120,8 +120,9 @@ def publish_failure(assets_fd: int, manifest: dict[str, Any], job: dict[str, Any
             try: os.mkdir(component,0o700,dir_fd=current)
             except FileExistsError: pass
             next_fd=os.open(component,os.O_RDONLY|os.O_DIRECTORY|getattr(os,"O_NOFOLLOW",0),dir_fd=current); os.close(current); current=next_fd
-        attempt=job.get("attempts",0); name=f"{job['asset_id']}.a{attempt}.{secrets.token_hex(16)}.json"
+        attempt=job.get("attempts",0); attempt_id=job.get("attempt_id",secrets.token_hex(16)); name=f"{job['asset_id']}.a{attempt}.{attempt_id}.json"
         relative=f"assets/raw-failures/{job['screen_id']}/{name}"
+        if job.get("failure_candidate_path") not in (None,relative): raise GenerationError("failure candidate path mismatch")
         value={"schema_version":"1.0","screen_id":job["screen_id"],"asset_id":job["asset_id"],"contract_path":job["contract_path"].relative_to(job["root"] / ".pixsembly").as_posix(),"contract_checksum":job["contract_checksum"],"contract_revision":job["contract"]["revision"],"candidate":job["contract"]["selected_color"],"raw_attempt_count":attempt,"failure_code":job.get("failure_code","provider_exhausted"),"raw_checksum":job.get("raw_checksum"),"details":"details redacted"}
         content=(json.dumps(value,sort_keys=True,separators=(",",":"))+"\n").encode(); fd=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o400,dir_fd=current)
         try:
@@ -152,6 +153,32 @@ def validate_failure_artifact(failure: dict[str, Any], job: dict[str, Any], reco
             or (raw_checksum is not None and (not isinstance(raw_checksum,str) or not SHA.fullmatch(raw_checksum)))
             or failure.get("details")!="details redacted"):
         raise GenerationError(f"{job['asset_id']}: failure artifact binding mismatch")
+
+
+def reconcile_failure_candidates(root: Path, assets_fd: int, manifest_path: Path, manifest: dict[str, Any], jobs: list[dict[str, Any]]) -> bool:
+    reconciled=False
+    for job in jobs:
+        pending=[item for item in manifest["outputs"] if isinstance(item,dict) and item.get("kind")=="asset_raw" and item.get("status")=="pending" and item.get("screen_id")==job["screen_id"] and item.get("asset_id")==job["asset_id"]]
+        if not pending: continue
+        if len(pending)!=1: raise GenerationError(f"{job['asset_id']}: failure reconciliation mismatch")
+        record=pending[0]; attempt=record.get("attempts"); attempt_id=record.get("attempt_id"); candidate=record.get("failure_candidate_path")
+        expected_keys={"kind","status","state","screen_id","asset_id","path","attempts","attempt_id","failure_candidate_path"}
+        if "retry_authorization_checksum" in record: expected_keys.add("retry_authorization_checksum")
+        if (set(record)!=expected_keys or record.get("state")!="generating" or not isinstance(attempt,int) or isinstance(attempt,bool) or attempt<1
+                or record.get("path")!=job["output_rel"]
+                or not isinstance(attempt_id,str) or not re.fullmatch(r"[0-9a-f]{32}",attempt_id)
+                or ("retry_authorization_checksum" in record and (not isinstance(record["retry_authorization_checksum"],str) or not SHA.fullmatch(record["retry_authorization_checksum"])))
+                or candidate!=f"assets/raw-failures/{job['screen_id']}/{job['asset_id']}.a{attempt}.{attempt_id}.json"):
+            raise GenerationError(f"{job['asset_id']}: failure reconciliation mismatch")
+        authority=[item for item in manifest["outputs"] if isinstance(item,dict) and item.get("kind")=="raw_generation_failure" and item.get("status")=="completed" and item.get("path")==candidate]
+        if authority: continue
+        if any(item.get("kind")=="background_retry_authorization" and item.get("asset_id")==job["asset_id"] for item in manifest["outputs"]): retry_state(manifest,job)
+        try: content=nofollow_read(root,".pixsembly/"+candidate)
+        except Exception as exc: raise GenerationError(f"{job['asset_id']}: failure reconciliation mismatch") from exc
+        failure=read_object_bytes(content,"raw generation failure"); validate_failure_artifact(failure,job,{"prior_attempt_count":attempt})
+        manifest["outputs"].append({"kind":"raw_generation_failure","status":"completed","screen_id":job["screen_id"],"asset_id":job["asset_id"],"path":candidate,"checksum":checksum_bytes(content)})
+        atomic_manifest(manifest_path,manifest); reconciled=True
+    return reconciled
 
 
 def read_object(path: Path) -> dict[str, Any]:
@@ -393,6 +420,7 @@ def _run_open(args: argparse.Namespace, root: Path, assets_fd: int) -> int:
     manifest = read_object_bytes(read_at(assets_fd,"manifest.json"), "manifest.json"); validate_manifest(manifest)
     plan = read_object_bytes(read_at(assets_fd,"assets-plan.json"), "assets-plan.json")
     jobs = requests_for(root, plan, manifest)
+    if reconcile_failure_candidates(root,assets_fd,manifest_path,manifest,jobs): return 1
     if args.dry_run:
         print(json.dumps({"dry_run": True, "requests": [{"screen_id": j["screen_id"], "asset_id": j["asset_id"],
               "prompt": str(j["prompt_path"]), "reference_crop": str(j["reference_path"]), "output": str(j["output"])} for j in jobs]}, indent=2))
@@ -424,13 +452,13 @@ def _run_open(args: argparse.Namespace, root: Path, assets_fd: int) -> int:
             manifest["outputs"].append({"kind": "asset_raw", "status": "pending", "state": "generating",
                 "screen_id": job["screen_id"], "asset_id": job["asset_id"], "path": job["output_rel"], "attempts": prior_attempts,
                 **({"retry_authorization_checksum": job["authorization_checksum"]} if authorization is not None else {})})
-            atomic_manifest(manifest_path, manifest)
             last_error = None
             allowed_attempts = 1 if authorization is None else min(args.max_attempts, authorization["additional_attempt_budget"] - authorization["consumed_count"])
             for local_attempt in range(1, allowed_attempts + 1):
                 attempt = prior_attempts + local_attempt
                 job["attempts"] = attempt
-                next(item for item in manifest["outputs"] if item.get("kind") == "asset_raw" and item.get("status") == "pending" and item.get("screen_id") == job["screen_id"] and item.get("asset_id") == job["asset_id"])["attempts"] = attempt
+                attempt_id=secrets.token_hex(16); failure_candidate_path=f"assets/raw-failures/{job['screen_id']}/{job['asset_id']}.a{attempt}.{attempt_id}.json"; job.update(attempt_id=attempt_id,failure_candidate_path=failure_candidate_path)
+                pending=next(item for item in manifest["outputs"] if item.get("kind") == "asset_raw" and item.get("status") == "pending" and item.get("screen_id") == job["screen_id"] and item.get("asset_id") == job["asset_id"]); pending.update(attempts=attempt,attempt_id=attempt_id,failure_candidate_path=failure_candidate_path)
                 if authorization is not None: authorization["consumed_count"] += 1
                 atomic_manifest(manifest_path, manifest)
                 try:

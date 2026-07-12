@@ -717,6 +717,8 @@ class AssetGenerationTests(unittest.TestCase):
         if failure is None:
             failure_path=manifest_path.parent/"raw-failures/dashboard"/f"{asset_id}.a{prior}.{'1'*32}.json"; failure_path.parent.mkdir(parents=True,exist_ok=True); failure_path.write_text(json.dumps({"schema_version":"1.0","screen_id":"dashboard","asset_id":asset_id,"contract_path":contract["path"],"contract_checksum":contract["checksum"],"contract_revision":1,"candidate":"#ff00ff","raw_attempt_count":prior,"failure_code":"provider_exhausted","raw_checksum":None,"details":"details redacted"}))
             failure={"kind":"raw_generation_failure","status":"completed","screen_id":"dashboard","asset_id":asset_id,"path":f"assets/raw-failures/dashboard/{asset_id}.a{prior}.{'1'*32}.json","checksum":self.generator.checksum(failure_path)}; value["outputs"].append(failure)
+        for pending in (r for r in value["outputs"] if r.get("kind")=="asset_raw" and r.get("status")=="pending" and r.get("asset_id")==asset_id):
+            pending.update(attempt_id=Path(failure["path"]).stem.rsplit(".",1)[-1],failure_candidate_path=failure["path"])
         root=manifest_path.parent; old=json.loads((root/"background-contracts/dashboard"/f"{asset_id}.r1.json").read_text()); prompt=root/"prompts/dashboard"/f"{asset_id}.r2.md"; prompt.write_text(f"Render {asset_id} on cyan.\n")
         new=json.loads(json.dumps(old)); new.update(revision=2,selected_color="#00ffff",prompt_path=f"assets/prompts/dashboard/{asset_id}.r2.md",prompt_checksum=self.generator.checksum(prompt))
         for candidate in new["candidates"]: candidate["decision"]="selected" if candidate["color"]=="#00ffff" else "rejected"
@@ -782,16 +784,35 @@ class AssetGenerationTests(unittest.TestCase):
 
     def test_failure_manifest_commit_failure_leaves_non_authoritative_unique_orphan(self):
         with tempfile.TemporaryDirectory() as tmp:
-            root=Path(tmp); manifest=self.write_workspace(root); original_bytes=manifest.read_bytes(); real_atomic=self.generator.atomic_manifest
+            root=Path(tmp); manifest=self.write_workspace(root); plan_path=root/".pixsembly/assets/assets-plan.json"; plan=json.loads(plan_path.read_text()); plan["screens"][0]["assets"][1]["status"]="rejected"; plan_path.write_text(json.dumps(plan)); disk=json.loads(manifest.read_text()); disk["outputs"]=[r for r in disk["outputs"] if r.get("asset_id")!="hero-backdrop"]; manifest.write_text(json.dumps(disk)); real_atomic=self.generator.atomic_manifest
             def fail_authority(path,value):
                 if any(r.get("kind")=="raw_generation_failure" for r in value.get("outputs",[]) if isinstance(r,dict)): raise OSError("manifest authority commit failed")
                 return real_atomic(path,value)
             args=self.generator.build_parser().parse_args(["generate-assets","--project-root",str(root)])
-            with mock.patch.object(self.generator,"generate_raw",side_effect=RuntimeError("provider failed")), mock.patch.object(self.generator,"atomic_manifest",side_effect=fail_authority), self.assertRaisesRegex(OSError,"authority commit failed"): self.generator.run(args)
+            with mock.patch.object(self.generator,"generate_raw",side_effect=RuntimeError("provider failed")) as first_call, mock.patch.object(self.generator,"atomic_manifest",side_effect=fail_authority), self.assertRaisesRegex(OSError,"authority commit failed"): self.generator.run(args)
+            self.assertEqual(first_call.call_count,1)
             disk=json.loads(manifest.read_text()); self.assertFalse(any(r.get("kind")=="raw_generation_failure" for r in disk["outputs"])); directory=root/".pixsembly/assets/raw-failures/dashboard"; first=set(directory.glob("*.json")); self.assertEqual(len(first),1)
-            manifest.write_bytes(original_bytes)
-            with mock.patch.object(self.generator,"generate_raw",side_effect=RuntimeError("provider failed")): self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),1)
-            disk=json.loads(manifest.read_text()); authoritative=next(r for r in disk["outputs"] if r.get("kind")=="raw_generation_failure"); second=set(directory.glob("*.json")); self.assertEqual(len(second),2); self.assertTrue(first < second); self.assertNotEqual(root/".pixsembly"/authoritative["path"],next(iter(first)))
+            with mock.patch.object(self.generator,"generate_raw") as recovery_call: self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),1)
+            recovery_call.assert_not_called(); disk=json.loads(manifest.read_text()); authoritative=next(r for r in disk["outputs"] if r.get("kind")=="raw_generation_failure"); self.assertEqual(root/".pixsembly"/authoritative["path"],next(iter(first)))
+            self.authorize_retry(manifest)
+            with mock.patch.object(self.generator,"generate_raw",return_value=(self.png_bytes("#00ffff"),"image/png","p","m")) as retry_call: self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),0)
+            self.assertEqual(retry_call.call_count,1)
+
+    def test_failure_reconciliation_rejects_missing_malformed_mismatched_or_multiple_state(self):
+        for mutation in ("missing","malformed","path_mismatch","multiple"):
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp); manifest=self.write_workspace(root); plan_path=root/".pixsembly/assets/assets-plan.json"; plan=json.loads(plan_path.read_text()); plan["screens"][0]["assets"][1]["status"]="rejected"; plan_path.write_text(json.dumps(plan)); disk=json.loads(manifest.read_text()); disk["outputs"]=[r for r in disk["outputs"] if r.get("asset_id")!="hero-backdrop"]; manifest.write_text(json.dumps(disk)); real_atomic=self.generator.atomic_manifest
+                def fail_authority(path,value):
+                    if any(r.get("kind")=="raw_generation_failure" for r in value.get("outputs",[]) if isinstance(r,dict)): raise OSError("authority failure")
+                    return real_atomic(path,value)
+                with mock.patch.object(self.generator,"generate_raw",side_effect=RuntimeError("provider failed")), mock.patch.object(self.generator,"atomic_manifest",side_effect=fail_authority): self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),1)
+                disk=json.loads(manifest.read_text()); pending=next(r for r in disk["outputs"] if r.get("kind")=="asset_raw" and r.get("status")=="pending"); candidate=root/".pixsembly"/pending["failure_candidate_path"]
+                if mutation=="missing": candidate.unlink()
+                elif mutation=="malformed": candidate.chmod(0o600); candidate.write_text("{}")
+                elif mutation=="path_mismatch": pending["failure_candidate_path"]=pending["failure_candidate_path"].replace(pending["attempt_id"],"f"*32); manifest.write_text(json.dumps(disk))
+                else: disk["outputs"].append(dict(pending)); manifest.write_text(json.dumps(disk))
+                with mock.patch.object(self.generator,"generate_raw") as call: self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),1)
+                call.assert_not_called()
 
     def test_generation_lock_rejects_non_regular_entries(self):
         for kind in ("fifo","directory"):
