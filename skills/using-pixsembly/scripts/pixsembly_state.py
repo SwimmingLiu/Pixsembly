@@ -46,6 +46,9 @@ FULL_MEASUREMENTS = MEASUREMENT_KEYS
 FAILURE_KEYS = {"schema_version", "screen_id", "asset_id", "contract_path", "contract_checksum",
     "contract_revision", "candidate", "raw_attempt_count", "failure_code", "raw_checksum", "details"}
 FAILURE_CODES = {"provider_exhausted", "background_not_uniform", "key_color_absent", "subject_color_conflict", "ambiguous_boundary"}
+# Conservative CIE76 ceiling for raw sRGB border measurements. Candidate
+# evidence remains governed by its separate 0..200 public contract.
+MAX_CIE76_SRGB = 300.0
 
 
 def _manifest_path(project_root: Path, stage: str) -> Path:
@@ -224,7 +227,7 @@ def _strict_validation(value: object, contract: dict, raw_checksum: str) -> str 
         if not isinstance(number,(int,float)) or isinstance(number,bool) or not math.isfinite(number) or not 0 <= number <= 1: return None
     for field in keys & {"minimum_border_delta_e","maximum_border_delta_e"}:
         number=measurements[field]
-        if not isinstance(number,(int,float)) or isinstance(number,bool) or not math.isfinite(number) or not 0 <= number <= 200: return None
+        if not isinstance(number,(int,float)) or isinstance(number,bool) or not math.isfinite(number) or not 0 <= number <= MAX_CIE76_SRGB: return None
     for field in keys & {"disconnected_key_pixels","foreground_pixels","largest_foreground_component"}:
         number=measurements[field]
         if not isinstance(number,int) or isinstance(number,bool) or number < 0: return None

@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from PIL import Image
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -565,7 +566,7 @@ class OrchestratorTests(unittest.TestCase):
             "subset": lambda m: m.pop("foreground_pixels"),
             "extra": lambda m: m.update(extra=1),
             "ratio_high": lambda m: m.update(border_coverage=1.01),
-            "delta_high": lambda m: m.update(maximum_border_delta_e=201.0),
+            "delta_high": lambda m: m.update(maximum_border_delta_e=300.1),
             "count_bool": lambda m: m.update(disconnected_key_pixels=True),
             "count_negative": lambda m: m.update(foreground_pixels=-1),
         }
@@ -617,6 +618,29 @@ class OrchestratorTests(unittest.TestCase):
                     outcomes.append(True)
                 except (ValueError,RuntimeError): outcomes.append(False)
             with self.subTest(field=field,value=value): self.assertEqual(outcomes,[False,False,False,False])
+
+    def test_real_high_cie76_producer_output_routes_key_color_absent_to_retry_approval(self):
+        path=ROOT/"skills/generating-image-assets/scripts/background_validation.py"
+        spec=importlib.util.spec_from_file_location("orchestrator_raw_validation_producer",path); producer=importlib.util.module_from_spec(spec)
+        assert spec.loader is not None; spec.loader.exec_module(producer)
+        produced=producer.validate_raw_background(Image.new("RGB",(8,8),"#00ff00"),{"selected_color":"#ff00ff","threshold_delta_e":18.0})
+        self.assertEqual(produced["failure_code"],"key_color_absent")
+        self.assertGreater(produced["measurements"]["minimum_border_delta_e"],200.0)
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory); completed_pipeline(root,through="asset_prompt"); assets=json.loads(_manifest_path(root,"assets").read_text()); next(x for x in assets["outputs"] if x["kind"]=="asset_prompt")["transparency_required"]=True; write_manifest(root,assets)
+            add_transparent_contract(root,validation="failed"); assets=json.loads(_manifest_path(root,"assets").read_text()); raw=next(x for x in assets["outputs"] if x.get("asset_id")=="orb" and x["kind"]=="asset_raw"); metadata_path=root/".pixsembly"/raw["metadata_path"]
+            metadata=json.loads(metadata_path.read_text()); validation=metadata["background_validation"]; validation.update(produced); validation.update(raw_checksum=raw["checksum"],prompt_checksum=metadata["prompt_checksum"],contract_checksum=metadata["background_contract_checksum"])
+            metadata_path.write_text(json.dumps(metadata)); raw["metadata_checksum"]="sha256:"+hashlib.sha256(metadata_path.read_bytes()).hexdigest(); write_manifest(root,assets)
+            action=self.state.next_action(root)
+        self.assertEqual(action,{"action":"request_background_retry_approval","stage":"assets","asset_id":"orb"})
+
+    def test_raw_border_delta_e_rejects_above_srgb_ceiling_and_nonfinite(self):
+        for value in (300.0001,float("nan")):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as directory:
+                root=Path(directory); completed_pipeline(root,through="asset_prompt"); assets=json.loads(_manifest_path(root,"assets").read_text()); next(x for x in assets["outputs"] if x["kind"]=="asset_prompt")["transparency_required"]=True; write_manifest(root,assets)
+                add_transparent_contract(root); assets=json.loads(_manifest_path(root,"assets").read_text()); raw=next(x for x in assets["outputs"] if x.get("asset_id")=="orb" and x["kind"]=="asset_raw"); path=root/".pixsembly"/raw["metadata_path"]; metadata=json.loads(path.read_text()); metadata["background_validation"]["measurements"]["maximum_border_delta_e"]=value
+                path.write_text(json.dumps(metadata)); raw["metadata_checksum"]="sha256:"+hashlib.sha256(path.read_bytes()).hexdigest(); write_manifest(root,assets)
+                self.assertEqual(self.state.next_action(root)["action"],"invalid_state")
 
 
 if __name__ == "__main__":

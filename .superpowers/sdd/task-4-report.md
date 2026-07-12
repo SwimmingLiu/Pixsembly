@@ -68,8 +68,10 @@ Fresh evidence after remediation:
 
 ## Final validator parity follow-up
 
-Raw validation evidence is now status-specific instead of accepting arbitrary measurement subsets. Passed records require the producer's complete seven-field measurement set. `key_color_absent` and `background_not_uniform` require exactly the three border measurements; `subject_color_conflict` requires the complete set; `ambiguous_boundary` accepts only the producer's two reachable shapes (empty for undersized images or complete after foreground analysis). Ratios are finite `0..1`, border Delta E values are finite `0..200`, and pixel/component counts are non-boolean nonnegative integers.
+Raw validation evidence is now status-specific instead of accepting arbitrary measurement subsets. Passed records require the producer's complete seven-field measurement set. `key_color_absent` and `background_not_uniform` require exactly the three border measurements; `subject_color_conflict` requires the complete set; `ambiguous_boundary` accepts only the producer's two reachable shapes (empty for undersized images or complete after foreground analysis). Ratios are finite `0..1`, raw border CIE76 values are finite `0..300.0`, and pixel/component counts are non-boolean nonnegative integers. The `300.0` ceiling is a conservative domain for sRGB CIE76 and is deliberately separate from candidate evidence bounds.
 
 All five bounded candidate distance metrics now enforce the producer/generator/preparer `0..200` range locally. A shared mutation corpus proves orchestrator, prompt producer, generator consumer, and preparation consumer all reject negative and out-of-range values.
 
-Final fresh evidence: 27 orchestrator tests passed, 22 contract/layout tests passed, plugin verifier still reports exactly 11 skills, and the complete 328-test suite passed.
+Final fresh evidence: 29 orchestrator tests passed, 22 contract/layout tests passed, plugin verifier still reports exactly 11 skills, and the complete 333-test suite passed.
+
+A final real-producer regression uses a green image against a magenta key contract (CIE76 about `235.61`) and proves the resulting `key_color_absent` evidence is accepted and routed to retry approval. Values above `300.0` and nonfinite values remain rejected; candidate metrics remain `0..200`.

@@ -19,6 +19,8 @@ The design and asset stages are gates. Interactive mode accepts only `approval.r
 
 A failed `raw_background_validation` never authorizes preparation. Interactive mode returns `request_background_retry_approval`; retry requires a checksum-bound `background_retry_authorization` recorded by the user. Automatic mode may route back to generation only for an approved automation authorization with an explicit positive `additional_attempt_budget` and `consumed_count` below that budget. Missing, mismatched, or exhausted authority stops.
 
+Raw border color measurements use CIE76 over sRGB and accept finite Delta E values from `0` through the conservative gamut ceiling `300.0`. This is separate from background-contract candidate distance evidence, whose public range remains `0..200`.
+
 ## Transparent asset chain
 
 For a transparent asset, the approved prompt, immutable background contract, unchanged raw PNG, adjacent raw metadata, prepared PNG, frontend, and verification state form one checksum-linked chain. The raw metadata binds `background_validation` to the raw, prompt, and contract checksums. Missing, malformed, stale, unsafe-path, or checksum-mismatched links are not reusable. Contract drift marks raw and prepared asset records stale and propagates staleness through UI IR, frontend, and verification manifests.

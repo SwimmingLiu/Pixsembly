@@ -9,6 +9,11 @@ from typing import Any
 from PIL import Image
 
 
+# Conservative upper bound for CIE76 distances between colors in the sRGB gamut.
+# This is intentionally distinct from the 0..200 candidate-evidence contract.
+MAX_CIE76_SRGB = 300.0
+
+
 def _lab(pixel: tuple[int, int, int]) -> tuple[float, float, float]:
     values = []
     for component in pixel:
@@ -50,6 +55,9 @@ def validate_raw_background(image: Image.Image, contract: dict[str, Any]) -> dic
     border_coverage = len(border_hits) / len(border)
     minimum_border_delta_e = min(distances[index] for index in border)
     maximum_border_delta_e = max(distances[index] for index in border)
+    if not all(math.isfinite(value) and 0 <= value <= MAX_CIE76_SRGB
+               for value in (minimum_border_delta_e, maximum_border_delta_e)):
+        raise ValueError("raw border Delta E is outside the supported sRGB domain")
     measurements = {"border_coverage": round(border_coverage, 6),
                     "minimum_border_delta_e": round(minimum_border_delta_e, 4),
                     "maximum_border_delta_e": round(maximum_border_delta_e, 4)}
