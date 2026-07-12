@@ -13,6 +13,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import warnings
 from collections import deque
 from pathlib import Path
 from typing import Any
@@ -32,6 +33,14 @@ BBOX_KEYS = {"x", "y", "width", "height", "purpose"}
 MANIFEST_KEYS = {"schema_version", "stage", "status", "mode", "revision", "inputs", "outputs",
                  "approval", "errors", "created_by"}
 LIFECYCLE_STATES = {"not_started", "running", "awaiting_approval", "completed", "failed", "stale"}
+PALETTE = {"#00ff00", "#ff00ff", "#00ffff", "#0000ff", "#ff0000", "#ffff00"}
+CONTRACT_KEYS = {"schema_version", "revision", "screen_id", "asset_id", "mode", "selected_color",
+    "threshold_delta_e", "feather_delta_e", "edge_contract", "padding", "despill", "material_risks",
+    "candidates", "reference_crop", "reference_checksum", "prompt_path", "prompt_checksum"}
+CANDIDATE_KEYS = {"color", "minimum_delta_e", "edge_minimum_delta_e", "conflict_ratio",
+    "minimum_required_delta_e", "dominant_minimum_delta_e", "protected_minimum_delta_e",
+    "score", "decision", "reason"}
+MAX_IMAGE_PIXELS = 16_777_216
 
 
 class PreparationError(RuntimeError):
@@ -327,6 +336,59 @@ def decode_object(value: bytes, label: str) -> dict[str, Any]:
     return decoded
 
 
+def finite_number(value: Any, low: float, high: float) -> bool:
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and low <= value <= high)
+
+
+def validate_background_contract(value: Any, *, screen_id: str, asset_id: str) -> dict[str, Any]:
+    if not isinstance(value, dict) or set(value) != CONTRACT_KEYS:
+        raise PreparationError("background contract has unsupported fields")
+    if (value.get("schema_version") != "1.0" or value.get("mode") != "key_color"
+            or not isinstance(value.get("revision"), int) or isinstance(value["revision"], bool)
+            or value["revision"] < 1 or value.get("screen_id") != screen_id or value.get("asset_id") != asset_id
+            or value.get("selected_color") not in PALETTE):
+        raise PreparationError("background contract identity is malformed")
+    if (not finite_number(value.get("threshold_delta_e"), 0, 200) or value["threshold_delta_e"] <= 0
+            or not finite_number(value.get("feather_delta_e"), 0, 200)):
+        raise PreparationError("background contract deltas are malformed")
+    if (not isinstance(value.get("edge_contract"), int) or isinstance(value["edge_contract"], bool)
+            or not 0 <= value["edge_contract"] <= 8 or not isinstance(value.get("padding"), int)
+            or isinstance(value["padding"], bool) or not 0 <= value["padding"] <= 4096
+            or not isinstance(value.get("despill"), bool)):
+        raise PreparationError("background contract processing fields are malformed")
+    risks = value.get("material_risks")
+    if (not isinstance(risks, list) or any(not isinstance(risk, str) or not risk.strip() for risk in risks)
+            or len(set(risks)) != len(risks)):
+        raise PreparationError("background contract material risks are malformed")
+    candidates = value.get("candidates")
+    if (not isinstance(candidates, list) or len(candidates) != 6
+            or any(not isinstance(item, dict) or set(item) != CANDIDATE_KEYS for item in candidates)
+            or {item.get("color") for item in candidates} != PALETTE):
+        raise PreparationError("background contract candidates are malformed")
+    selected = []
+    for item in candidates:
+        if any(not finite_number(item.get(field), 0, 200) for field in
+               ("minimum_delta_e", "edge_minimum_delta_e", "minimum_required_delta_e",
+                "dominant_minimum_delta_e", "protected_minimum_delta_e")):
+            raise PreparationError("background contract candidate metrics are malformed")
+        if (not finite_number(item.get("conflict_ratio"), 0, 1)
+                or not finite_number(item.get("score"), -float("inf"), float("inf"))
+                or item.get("decision") not in {"selected", "rejected"}
+                or not isinstance(item.get("reason"), str) or not item["reason"].strip()):
+            raise PreparationError("background contract candidate evidence is malformed")
+        if item["decision"] == "selected":
+            selected.append(item["color"])
+    if selected != [value["selected_color"]]:
+        raise PreparationError("background contract selected candidate mismatch")
+    if (value.get("reference_crop") != f"assets/refs/{screen_id}/{asset_id}-crop.png"
+            or value.get("prompt_path") != f"assets/prompts/{screen_id}/{asset_id}.r{value['revision']}.md"
+            or any(not isinstance(value.get(field), str) or not SHA256.fullmatch(value[field])
+                   for field in ("reference_checksum", "prompt_checksum"))):
+        raise PreparationError("background contract path or checksum bindings are malformed")
+    return value
+
+
 def jobs_for(root: Path, plan: dict[str, Any], manifest: dict[str, Any]) -> list[dict[str, Any]]:
     validate_plan(plan, root)
     raw_records: dict[tuple[str, str], dict[str, Any]] = {}
@@ -387,9 +449,8 @@ def jobs_for(root: Path, plan: dict[str, Any], manifest: dict[str, Any]) -> list
                 if checksum_bytes(contract_bytes) != contract_record["checksum"]:
                     raise PreparationError("background contract checksum mismatch")
                 contract = decode_object(contract_bytes, "background contract")
-                if (contract.get("schema_version") != "1.0" or contract.get("revision") != contract_record["revision"]
-                        or contract.get("screen_id") != screen_id or contract.get("asset_id") != asset_id
-                        or contract.get("mode") != "key_color"):
+                validate_background_contract(contract, screen_id=screen_id, asset_id=asset_id)
+                if contract.get("revision") != contract_record["revision"]:
                     raise PreparationError("background contract identity is stale or malformed")
                 contract_strategy = {name: contract.get(name) for name in
                                      ("selected_color", "threshold_delta_e", "feather_delta_e")}
@@ -472,28 +533,48 @@ def connected_key_color_to_alpha(image: Image.Image, strategy: dict[str, Any]) -
     rgba = image.convert("RGBA")
     pixels = rgba.load()
     target = _lab(key)
-    distances = [[math.dist(_lab(pixels[x, y][:3]), target) for x in range(rgba.width)]
-                 for y in range(rgba.height)]
-    limit = float(threshold) + float(feather)
-    queue: deque[tuple[int, int]] = deque()
-    for x in range(rgba.width):
-        queue.extend(((x, 0), (x, rgba.height - 1)))
-    for y in range(rgba.height):
-        queue.extend(((0, y), (rgba.width - 1, y)))
-    reached: set[tuple[int, int]] = set()
+    width, height = rgba.size
+    core = bytearray(width * height)
+    queue: deque[int] = deque()
+    def enqueue_if_core(x: int, y: int) -> None:
+        index = y * width + x
+        if not core[index] and math.dist(_lab(pixels[x, y][:3]), target) <= float(threshold):
+            core[index] = 1
+            queue.append(index)
+    for x in range(width):
+        enqueue_if_core(x, 0); enqueue_if_core(x, height - 1)
+    for y in range(height):
+        enqueue_if_core(0, y); enqueue_if_core(width - 1, y)
     while queue:
-        x, y = queue.popleft()
-        if (x, y) in reached or distances[y][x] > limit:
-            continue
-        reached.add((x, y))
+        index = queue.popleft()
+        x, y = index % width, index // width
         for nx, ny in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
-            if 0 <= nx < rgba.width and 0 <= ny < rgba.height:
-                queue.append((nx, ny))
-    for x, y in reached:
+            if 0 <= nx < width and 0 <= ny < height:
+                enqueue_if_core(nx, ny)
+    feather_mask = bytearray(width * height)
+    if feather:
+        for index, reached in enumerate(core):
+            if not reached:
+                continue
+            x, y = index % width, index // width
+            for nx, ny in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+                adjacent = ny * width + nx
+                if (0 <= nx < width and 0 <= ny < height and not core[adjacent]
+                        and math.dist(_lab(pixels[nx, ny][:3]), target) < float(threshold) + float(feather)):
+                    feather_mask[adjacent] = 1
+    for index, reached in enumerate(core):
+        if not reached:
+            continue
+        x, y = index % width, index // width
         red, green, blue, alpha = pixels[x, y]
-        distance = distances[y][x]
-        new_alpha = (0 if distance <= float(threshold) else
-                     round(alpha * (distance - float(threshold)) / max(float(feather), 1e-12)))
+        pixels[x, y] = red, green, blue, 0
+    for index, reached in enumerate(feather_mask):
+        if not reached:
+            continue
+        x, y = index % width, index // width
+        red, green, blue, alpha = pixels[x, y]
+        distance = math.dist(_lab((red, green, blue)), target)
+        new_alpha = round(alpha * (distance - float(threshold)) / float(feather))
         pixels[x, y] = red, green, blue, max(0, min(alpha, new_alpha))
     return rgba
 
@@ -563,11 +644,20 @@ def prepare_bytes(source: bytes, destination: Path, strategy: dict[str, Any]) ->
     if strategy["mode"] == "opaque":
         destination.write_bytes(source)
         return
-    with Image.open(io.BytesIO(source)) as image:
-        converted = (connected_key_color_to_alpha(image, strategy) if "selected_color" in strategy
-                     else key_color_to_alpha(image, strategy) if strategy["mode"] == "key_color"
-                     else connected_white_to_alpha(image, strategy))
-        contract_and_pad(converted, strategy).save(destination, format="PNG", optimize=False)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(source)) as image:
+                width, height = image.size
+                if width < 1 or height < 1 or width * height > MAX_IMAGE_PIXELS:
+                    raise PreparationError("source image exceeds the decoded pixel budget")
+                image.load()
+                converted = (connected_key_color_to_alpha(image, strategy) if "selected_color" in strategy
+                             else key_color_to_alpha(image, strategy) if strategy["mode"] == "key_color"
+                             else connected_white_to_alpha(image, strategy))
+                contract_and_pad(converted, strategy).save(destination, format="PNG", optimize=False)
+    except (Image.DecompressionBombError, Image.DecompressionBombWarning) as exc:
+        raise PreparationError("source image exceeds the decoded pixel budget") from exc
 
 
 def prepare(source: Path, destination: Path, strategy: dict[str, Any]) -> None:

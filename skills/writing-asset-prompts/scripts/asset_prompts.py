@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import stat
@@ -194,7 +195,7 @@ def validate_background_contract(contract: dict[str, Any]) -> None:
         if not isinstance(item, dict) or set(item) != candidate_keys:
             raise AssetPromptError("background contract candidate evidence is malformed")
         for field in candidate_keys - {"color", "decision", "reason"}:
-            if not isinstance(item[field], (int, float)) or isinstance(item[field], bool):
+            if not isinstance(item[field], (int, float)) or isinstance(item[field], bool) or not math.isfinite(item[field]):
                 raise AssetPromptError("background contract candidate metric must be numeric")
         for field in ("minimum_delta_e", "edge_minimum_delta_e", "minimum_required_delta_e", "dominant_minimum_delta_e", "protected_minimum_delta_e"):
             if not 0 <= item[field] <= 200: raise AssetPromptError("background contract candidate metric is out of bounds")
@@ -205,9 +206,9 @@ def validate_background_contract(contract: dict[str, Any]) -> None:
     if contract.get("selected_color") not in palette or len(colors) != 6 or set(colors) != palette or len(selected) != 1 or selected[0].get("color") != contract.get("selected_color"):
         raise AssetPromptError("background contract candidate semantics are invalid")
     for field in ("threshold_delta_e", "feather_delta_e"):
-        if not isinstance(contract.get(field), (int, float)) or isinstance(contract[field], bool) or not 0 <= contract[field] <= 200:
+        if not isinstance(contract.get(field), (int, float)) or isinstance(contract[field], bool) or not math.isfinite(contract[field]) or not 0 <= contract[field] <= 200:
             raise AssetPromptError("background contract delta is invalid")
-    if contract["threshold_delta_e"] <= 0 or not isinstance(contract.get("edge_contract"), int) or isinstance(contract["edge_contract"], bool) or not 0 <= contract["edge_contract"] <= 64:
+    if contract["threshold_delta_e"] <= 0 or not isinstance(contract.get("edge_contract"), int) or isinstance(contract["edge_contract"], bool) or not 0 <= contract["edge_contract"] <= 8:
         raise AssetPromptError("background contract edge is invalid")
     if not isinstance(contract.get("padding"), int) or isinstance(contract["padding"], bool) or not 0 <= contract["padding"] <= 4096 or not isinstance(contract.get("despill"), bool):
         raise AssetPromptError("background contract processing fields are invalid")

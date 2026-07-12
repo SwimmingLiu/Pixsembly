@@ -13,7 +13,7 @@
     "selected_color": {"enum": ["#00ff00", "#ff00ff", "#00ffff", "#0000ff", "#ff0000", "#ffff00"]},
     "threshold_delta_e": {"type": "number", "exclusiveMinimum": 0, "maximum": 200},
     "feather_delta_e": {"type": "number", "minimum": 0, "maximum": 200},
-    "edge_contract": {"type": "integer", "minimum": 0, "maximum": 64},
+    "edge_contract": {"type": "integer", "minimum": 0, "maximum": 8},
     "padding": {"type": "integer", "minimum": 0, "maximum": 4096},
     "despill": {"type": "boolean"},
     "material_risks": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},

@@ -88,3 +88,52 @@ All exited zero. Both fixtures are valid 9x9 8-bit RGB PNGs.
 ## Commit
 
 Requested message: `fix: preserve subject colors during transparency preparation`.
+
+## Review-fix cycle
+
+### RED evidence
+
+The covering module reproduced all three review findings before fixes:
+
+```text
+test_feather_chain_does_not_connect_an_isolated_exact_key_pixel ... FAIL
+AssertionError: 39 != 255
+test_preparation_rejects_image_over_pixel_budget_before_decode ... ERROR
+AttributeError: ... has no attribute 'MAX_IMAGE_PIXELS'
+test_preparer_contract_validator_rejects_nonfinite_invalid_and_extra_values ... ERROR
+AttributeError: ... has no attribute 'validate_background_contract'
+Ran 116 tests in 1.885s
+FAILED (failures=1, errors=8)
+```
+
+The skill-document RED subsequently failed because it did not yet state the pixel budget or non-propagating feather rule.
+
+### GREEN evidence
+
+Final covering command:
+
+```text
+rtk python3 -m unittest tests.test_asset_pipeline tests.test_contracts tests.test_end_to_end tests.test_skill_layout -v
+```
+
+Result:
+
+```text
+Ran 148 tests in 5.405s
+OK
+```
+
+`rtk git diff --check` and `rtk python3 -m py_compile` for the three changed Python consumers/producers also exited zero immediately before the final suite.
+
+### Review findings resolved
+
+- Flood traversal now admits only pixels at or below `threshold_delta_e`. Core membership uses a compact `bytearray`, is marked on enqueue, and a separate compact mask feathers only immediate four-neighbor pixels adjacent to reached core. A feather chain no longer exposes an isolated exact key-color subject pixel.
+- Preparation now has a full local closed-contract validator matching producer/generator semantics: exact fields, exact six-color palette and candidate evidence, one matching selection, finite bounded metrics, positive revision, exact paths/checksums, identity, and processing bounds.
+- `edge_contract` is consistently bounded to the approved safe maximum of 8 in the public schema, producer, generator consumer, and preparer. A shared parity corpus proves 8 is accepted and 9 is rejected by all three Python validators; it also covers revision zero, NaN, infinity, and arbitrary candidate colors.
+- Preparation enforces a 16,777,216 decoded-pixel ceiling before `load()` or conversion, promotes Pillow decompression-bomb warnings to failures, and catches decompression-bomb errors. Tests cover a no-decode oversized image object and a real oversized PNG IHDR.
+- Flood memory no longer contains per-pixel Python float matrices or tuple sets. It uses two one-byte-per-pixel masks and integer queue indices; Delta E is computed only during core discovery and local feather evaluation.
+
+### Remaining risks
+
+- Pillow still parses enough container metadata to expose decoded dimensions before the explicit project ceiling is checked; decompression-bomb warnings/errors are converted into `PreparationError` and no pixel decode occurs.
+- The local producer/generator/preparer validators intentionally duplicate a public contract for skill isolation. The parity corpus must be extended whenever that public contract evolves.

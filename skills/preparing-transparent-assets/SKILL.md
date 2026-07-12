@@ -26,6 +26,7 @@ guessing: matching subject colors and white details are not removal signals.
    descriptor opening, staging, promotion, and manifest replacement. Every
    destination descriptor is registered for cleanup before its first conflict
    check, including leaves created after batch preflight.
+   Decoded dimensions must fit the fixed pixel budget before pixel allocation.
 4. Inspect the PNG and adjacent `.png.json` under
    `.pixsembly/assets/prepared/<screen-id>/`. Prepared paths are immutable.
 
@@ -58,6 +59,8 @@ padding, or other transparency options are contradictory and rejected.
 - Never tune thresholds by eye during the run or overwrite raw/prepared files.
 - Never remove all matching key-color pixels globally. Internal isolated colors
   survive; a hole is removed only when connected to the outer background.
+- Core connectivity uses only the removal threshold. Feather pixels never propagate;
+  only the local band adjacent to reached core pixels is softened.
 - Never accept a matching checksum as permission to follow a raw-file symlink or
   read from another `.pixsembly` subtree.
 - Do not invoke image providers or import sibling skills from this stage.

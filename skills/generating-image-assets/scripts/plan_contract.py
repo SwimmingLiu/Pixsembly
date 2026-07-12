@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import re
 import shutil
 import sys
@@ -87,11 +88,11 @@ def validate_background_contract(value: Any, *, screen_id: str, asset_id: str) -
     if value.get("selected_color") not in PALETTE:
         raise AssetPromptError("background contract selected_color is malformed")
     for field in ("threshold_delta_e", "feather_delta_e"):
-        if not isinstance(value.get(field), (int, float)) or isinstance(value[field], bool) or not 0 <= value[field] <= 200:
+        if not isinstance(value.get(field), (int, float)) or isinstance(value[field], bool) or not math.isfinite(value[field]) or not 0 <= value[field] <= 200:
             raise AssetPromptError(f"background contract {field} is malformed")
     if value["threshold_delta_e"] <= 0:
         raise AssetPromptError("background contract threshold_delta_e is malformed")
-    if not isinstance(value.get("edge_contract"), int) or isinstance(value["edge_contract"], bool) or not 0 <= value["edge_contract"] <= 64:
+    if not isinstance(value.get("edge_contract"), int) or isinstance(value["edge_contract"], bool) or not 0 <= value["edge_contract"] <= 8:
         raise AssetPromptError("background contract edge_contract is malformed")
     if not isinstance(value.get("padding"), int) or isinstance(value["padding"], bool) or not 0 <= value["padding"] <= 4096:
         raise AssetPromptError("background contract padding is malformed")
@@ -110,11 +111,11 @@ def validate_background_contract(value: Any, *, screen_id: str, asset_id: str) -
         for field in ("minimum_delta_e", "edge_minimum_delta_e", "minimum_required_delta_e",
                       "dominant_minimum_delta_e", "protected_minimum_delta_e"):
             number = item.get(field)
-            if not isinstance(number, (int, float)) or isinstance(number, bool) or not 0 <= number <= 200:
+            if not isinstance(number, (int, float)) or isinstance(number, bool) or not math.isfinite(number) or not 0 <= number <= 200:
                 raise AssetPromptError("background contract candidate evidence is malformed")
         ratio, score = item.get("conflict_ratio"), item.get("score")
         if (not isinstance(ratio, (int, float)) or isinstance(ratio, bool) or not 0 <= ratio <= 1
-                or not isinstance(score, (int, float)) or isinstance(score, bool)):
+                or not isinstance(score, (int, float)) or isinstance(score, bool) or not math.isfinite(score)):
             raise AssetPromptError("background contract candidate evidence is malformed")
         if item.get("decision") not in {"selected", "rejected"} or not isinstance(item.get("reason"), str) or not item["reason"].strip():
             raise AssetPromptError("background contract candidate decision is malformed")

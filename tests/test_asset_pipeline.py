@@ -9,6 +9,8 @@ import unittest
 import subprocess
 import threading
 import io
+import struct
+import zlib
 from pathlib import Path
 from unittest import mock
 
@@ -21,6 +23,7 @@ PROMPT_MODULE_PATH = ROOT / "skills/writing-asset-prompts/scripts/asset_prompts.
 BACKGROUND_MODULE_PATH = ROOT / "skills/writing-asset-prompts/scripts/background_contract.py"
 GENERATION_MODULE_PATH = ROOT / "skills/generating-image-assets/scripts/generate_assets.py"
 RAW_VALIDATION_MODULE_PATH = ROOT / "skills/generating-image-assets/scripts/background_validation.py"
+GENERATOR_PLAN_CONTRACT_PATH = ROOT / "skills/generating-image-assets/scripts/plan_contract.py"
 PREPARATION_MODULE_PATH = ROOT / "skills/preparing-transparent-assets/scripts/prepare_image_asset.py"
 ASSET_FIXTURES = ROOT / "tests/fixtures/assets"
 
@@ -1461,6 +1464,11 @@ class TransparentPreparationTests(unittest.TestCase):
         sys.modules[prompt_spec.name] = prompt_module
         prompt_spec.loader.exec_module(prompt_module)
         cls.prompt_contract = prompt_module
+        generator_spec = importlib.util.spec_from_file_location("task3_generator_plan_contract", GENERATOR_PLAN_CONTRACT_PATH)
+        generator_module = importlib.util.module_from_spec(generator_spec)
+        assert generator_spec.loader is not None
+        generator_spec.loader.exec_module(generator_module)
+        cls.generator_contract = generator_module
 
     def write_workspace(self, root: Path, jobs: list[tuple[str, str]]) -> Path:
         assets_root = root / ".pixsembly/assets"
@@ -1488,7 +1496,17 @@ class TransparentPreparationTests(unittest.TestCase):
                 contract = {"schema_version": "1.0", "revision": 1, "screen_id": "dashboard",
                             "asset_id": asset_id, "mode": "key_color", "selected_color": "#00ff00",
                             "threshold_delta_e": 18.0, "feather_delta_e": 8.0,
-                            "edge_contract": 0, "padding": 1, "despill": True}
+                            "edge_contract": 0, "padding": 1, "despill": True,
+                            "material_risks": [], "reference_crop": f"assets/refs/dashboard/{asset_id}-crop.png",
+                            "reference_checksum": "sha256:" + "1" * 64,
+                            "prompt_path": f"assets/prompts/dashboard/{asset_id}.r1.md",
+                            "prompt_checksum": "sha256:" + "2" * 64,
+                            "candidates": [{"color": color, "minimum_delta_e": 50.0,
+                                "edge_minimum_delta_e": 50.0, "conflict_ratio": 0.0,
+                                "minimum_required_delta_e": 24.0, "dominant_minimum_delta_e": 50.0,
+                                "protected_minimum_delta_e": 50.0, "score": 100.0 - index,
+                                "decision": "selected" if color == "#00ff00" else "rejected", "reason": "safe"}
+                                for index, color in enumerate(("#00ff00", "#ff00ff", "#00ffff", "#0000ff", "#ff0000", "#ffff00"))]}
                 contract_path = contracts_root / f"{asset_id}.r1.json"
                 contract_path.write_text(json.dumps(contract), encoding="utf-8")
                 contract_checksum = "sha256:" + __import__("hashlib").sha256(contract_path.read_bytes()).hexdigest()
@@ -1579,6 +1597,94 @@ class TransparentPreparationTests(unittest.TestCase):
         self.assertGreater(output.getpixel((1, 2))[3], 0)
         self.assertLess(output.getpixel((1, 2))[3], 255)
         self.assertEqual(output.getpixel((4, 2))[3], 255)
+
+    def test_feather_chain_does_not_connect_an_isolated_exact_key_pixel(self):
+        image = Image.new("RGB", (7, 3), (30, 40, 80))
+        image.putpixel((0, 1), (0, 255, 0))
+        for x in (1, 2, 3):
+            image.putpixel((x, 1), (20, 235, 20))
+        image.putpixel((4, 1), (0, 255, 0))
+        strategy = {"selected_color": "#00ff00", "threshold_delta_e": 8.0,
+                    "feather_delta_e": 20.0}
+
+        output = self.preparer.connected_key_color_to_alpha(image, strategy)
+
+        self.assertEqual(output.getpixel((0, 1))[3], 0)
+        self.assertLess(output.getpixel((1, 1))[3], 255)
+        self.assertEqual(output.getpixel((2, 1))[3], 255)
+        self.assertEqual(output.getpixel((4, 1))[3], 255)
+
+    def test_preparer_contract_validator_rejects_nonfinite_invalid_and_extra_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest_path = self.write_workspace(root, [("glass-orb", "key_color")])
+            manifest = json.loads(manifest_path.read_text())
+            record = next(item for item in manifest["outputs"] if item.get("kind") == "background_contract")
+            contract = json.loads((root / ".pixsembly" / record["path"]).read_text())
+            mutations = [
+                lambda value: value.update(revision=0),
+                lambda value: value.update(selected_color="#123456"),
+                lambda value: value.update(threshold_delta_e=float("nan")),
+                lambda value: value.update(feather_delta_e=float("inf")),
+                lambda value: value.update(edge_contract=9),
+                lambda value: value.update(extra=True),
+                lambda value: value["candidates"].append(dict(value["candidates"][0])),
+            ]
+            for mutate in mutations:
+                with self.subTest(mutate=mutate):
+                    invalid = json.loads(json.dumps(contract))
+                    mutate(invalid)
+                    with self.assertRaises(self.preparer.PreparationError):
+                        self.preparer.validate_background_contract(invalid, screen_id="dashboard", asset_id="glass-orb")
+
+    def test_all_three_contract_validators_have_edge_and_numeric_parity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest_path = self.write_workspace(root, [("glass-orb", "key_color")])
+            manifest = json.loads(manifest_path.read_text())
+            record = next(item for item in manifest["outputs"] if item.get("kind") == "background_contract")
+            baseline = json.loads((root / ".pixsembly" / record["path"]).read_text())
+            mutations = [lambda value: None, lambda value: value.update(edge_contract=8),
+                         lambda value: value.update(edge_contract=9), lambda value: value.update(revision=0),
+                         lambda value: value.update(threshold_delta_e=float("nan")),
+                         lambda value: value["candidates"][0].update(score=float("inf")),
+                         lambda value: value["candidates"][0].update(color="#123456")]
+            for mutate in mutations:
+                with self.subTest(mutate=mutate):
+                    contract = json.loads(json.dumps(baseline)); mutate(contract)
+                    accepted = []
+                    for validator in (
+                        lambda: self.prompt_contract.validate_background_contract(contract),
+                        lambda: self.generator_contract.validate_background_contract(contract, screen_id="dashboard", asset_id="glass-orb"),
+                        lambda: self.preparer.validate_background_contract(contract, screen_id="dashboard", asset_id="glass-orb"),
+                    ):
+                        try: validator(); accepted.append(True)
+                        except (self.prompt_contract.AssetPromptError, self.generator_contract.AssetPromptError,
+                                self.preparer.PreparationError): accepted.append(False)
+                    self.assertEqual(accepted, [accepted[0]] * 3)
+
+    def test_preparation_rejects_image_over_pixel_budget_before_decode(self):
+        class OversizedImage:
+            size = (self.preparer.MAX_IMAGE_PIXELS + 1, 1)
+            def __enter__(inner): return inner
+            def __exit__(inner, *args): return False
+            def load(inner): raise AssertionError("oversized image must not decode")
+        strategy = {"needs_transparency": True, "mode": "white_to_alpha",
+                    "threshold": 248, "feather": 8, "edge_contract": 0, "padding": 1}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(self.preparer.Image, "open", return_value=OversizedImage()):
+            with self.assertRaises(self.preparer.PreparationError):
+                self.preparer.prepare_bytes(b"png", Path(tmp) / "output.png", strategy)
+
+    def test_preparation_rejects_oversized_png_header(self):
+        output = io.BytesIO(); Image.new("RGB", (1, 1), "red").save(output, format="PNG")
+        source = bytearray(output.getvalue())
+        source[16:24] = struct.pack(">II", 5000, 5000)
+        source[29:33] = struct.pack(">I", zlib.crc32(source[12:29]) & 0xffffffff)
+        strategy = {"needs_transparency": True, "mode": "white_to_alpha",
+                    "threshold": 248, "feather": 8, "edge_contract": 0, "padding": 1}
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(self.preparer.PreparationError):
+                self.preparer.prepare_bytes(bytes(source), Path(tmp) / "output.png", strategy)
 
     def test_invalid_or_stale_raw_validation_publishes_nothing(self):
         for mutation in ("failed", "raw_checksum", "contract_checksum", "revision"):
@@ -2010,7 +2116,8 @@ class TransparentPreparationTests(unittest.TestCase):
     def test_preparation_skill_requires_revision_bound_validation_and_boundary_removal(self):
         text = (ROOT / "skills/preparing-transparent-assets/SKILL.md").read_text(encoding="utf-8").lower()
         for phrase in ("background contract", "raw checksum", "boundary-connected",
-                       "isolated", "contract revision", "validation"):
+                       "isolated", "contract revision", "validation", "pixel budget",
+                       "feather pixels never propagate"):
             self.assertIn(phrase, text)
 
 if __name__ == "__main__":
