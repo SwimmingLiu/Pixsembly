@@ -57,5 +57,5 @@ Describe hierarchy, grouping, emphasis, tone, and relationships. Do not prescrib
 
 - **Prompting immediately from an incomplete request:** ask only for the missing critical facts.
 - **Treating a screenshot as unrestricted inspiration:** name protected regions before creative direction.
-- **Using generic sample copy:** put realistic visible values in `screen.content`.
+- **Using generic sample copy:** put realistic visible values in `screen.real_content`.
 - **Specifying pixels:** express visual relationships and priority instead.

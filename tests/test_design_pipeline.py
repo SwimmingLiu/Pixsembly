@@ -56,6 +56,11 @@ def valid_brief():
 
 
 class DesignPipelineTests(unittest.TestCase):
+    def test_skill_consistently_names_screen_real_content(self):
+        skill = (ROOT / "skills/writing-design-prompts/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("`screen.real_content`", skill)
+        self.assertNotIn("`screen.content`", skill)
+
     def test_validate_brief_requires_public_schema_fields(self):
         module = load_module()
         for field in ("project", "screens", "mode", "references"):
