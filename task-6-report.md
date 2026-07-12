@@ -2,7 +2,7 @@
 
 ## Outcome
 
-Created `docs/superpowers/reports/2026-07-12-pixsembly-full-workflow-audit.md`, mapping every explicit skill-suite and safe-key-color requirement to current files, focused tests, and fresh release evidence. No implementation gap was reproduced, so no production or test files were changed.
+Created `docs/superpowers/reports/2026-07-12-pixsembly-full-workflow-audit.md`, mapping every explicit skill-suite and safe-key-color requirement to current files, focused tests, and fresh release evidence. No implementation defect was reproduced, so no production or test files were changed. The audit explicitly records that fresh behavior probes are programmatically checked only for `verifying-visual-fidelity`; the other behavior Markdown files are durable evidence fixtures rather than discovery-executed tests. Fresh all-eleven behavior-probe execution therefore remains a formal evidence gap.
 
 ## Fresh verification
 
@@ -15,7 +15,7 @@ Created `docs/superpowers/reports/2026-07-12-pixsembly-full-workflow-audit.md`, 
 
 ## Preservation
 
-The original checkout's protected legacy `.codex/skills/pixsembly-cut/` changes and its root asset-tool/test changes remain dirty and were not modified by Task 6. Its untracked `.superpowers/`, `canvas/`, and `output/main` paths also remain. Pre/post status and SHA-256 fingerprints were compared after the feature-branch commit.
+The original checkout's protected legacy `.codex/skills/pixsembly-cut/` changes and root asset-tool/test changes remain present and dirty. The audit includes the exact expanded current status and current SHA-256 snapshot for all four tracked protected files. Work was isolated to the linked feature worktree and its branch diff does not target those paths. Because no durable pre-change hashes exist, this is not claimed as byte-for-byte before/after proof.
 
 ## Scope and publication
 

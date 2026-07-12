@@ -6,7 +6,9 @@ Authority: approved `2026-07-12-pixsembly-skill-suite-design.md`, `2026-07-12-sa
 
 ## Conclusion
 
-The current branch satisfies every explicit completion requirement audited below. No product defect was reproduced, so this audit changes documentation only. The release case is an authentic owner-command workflow: it reported `status: passed`, `skills_verified: 11`, one mockup provider call, one asset provider call, zero resume calls, and zero successful external connections. The successful transparent-asset path therefore uses exactly one asset-provider call; the full UI workflow uses two calls because mockup generation is a separate approved stage.
+The current branch satisfies the implementation, contract, integration, installation, security, and authentic-workflow requirements audited below. No product defect was reproduced, so this audit changes documentation only. One formal evidence gap remains: the approved design says every skill must pass its documented behavior tests, but only the five control plus five skill-enabled `verifying-visual-fidelity` fresh-context probes are programmatically checked. Other `tests/skill_behavior/` Markdown files are durable baseline/with-skill records, not tests executed by `unittest` discovery. Functional and public-CLI coverage exists for all eleven skills, but this audit cannot claim fresh execution of eleven behavior-probe sets.
+
+The release case is an authentic owner-command workflow: it reported `status: passed`, `skills_verified: 11`, one mockup provider call, one asset provider call, zero resume calls, and zero successful external connections. The successful transparent-asset path therefore uses exactly one asset-provider call; the full UI workflow uses two calls because mockup generation is a separate approved stage.
 
 ## Fresh release evidence
 
@@ -42,7 +44,7 @@ The fresh Aurora execution ledger in `/tmp/pixsembly-aurora-release/case-report.
 | --- | --- |
 | Eleven discoverable skills with valid metadata | Fresh verifier output; `scripts/verify_plugin.py:15-27`; `tests/test_skill_layout.py`. |
 | Codex and Claude install canonical `skills/` | `.codex-plugin/plugin.json`, `.claude-plugin/plugin.json`; verifier and layout tests. |
-| Skill behavior and deterministic tool tests | `tests/skill_behavior/` plus the successful full discovery run. |
+| Skill behavior and deterministic tool tests | Deterministic functional/tool and public-CLI tests for all skills passed in full discovery. `tests/test_visual_fidelity.py` programmatically checks the five control plus five skill-enabled fresh-context behavior probes. Other `tests/skill_behavior/` Markdown files are documentation/baseline fixtures and are not executed by discovery. Therefore fresh all-eleven behavior-probe execution remains an evidence gap against the literal completion criterion. |
 | Producer-consumer contracts | `tests/test_contracts.py`, `tests/test_design_pipeline.py`, `tests/test_asset_pipeline.py`, `tests/test_ui_ir.py`, `tests/test_orchestrator.py`; all passed in full discovery. |
 | Interactive and automatic end to end | `tests/test_end_to_end.py:107-144` proves both approval gates, `approved_by: user`, and `approved_by: automation`; Aurora itself exercises user design approval and automation asset approval. |
 | Arbitrary-stage entry | `tests/test_end_to_end.py:167-181` proves confirmed-mockup entry and prepared-asset plus CLI-validated UI IR entry, including rejection of missing claims. |
@@ -79,8 +81,44 @@ The fresh `/tmp/pixsembly-aurora-release/case-report.json` proves all specialist
 
 ## Original checkout preservation
 
-The implementation plan records `.codex/skills/pixsembly-cut/` as protected migration evidence with pre-existing user changes. The original checkout still reports both files there as modified, plus the pre-existing modified root `scripts/pixsembly_assets.py` and `tests/test_pixsembly_assets.py`; no Task 6 command targeted that checkout. Its current dirty set also retains `.superpowers/`, `canvas/`, and `output/main` as untracked paths. Content fingerprints were captured during this audit for the four tracked dirty files, and the same fingerprints and status paths were rechecked after the feature-branch commit. The feature worktree remained isolated on `codex/pixsembly-skill-suite`.
+The implementation plan records `.codex/skills/pixsembly-cut/` as protected migration evidence with pre-existing user changes. Preservation evidence is structural rather than a byte-for-byte before/after proof: work occurred in the isolated linked worktree on `codex/pixsembly-skill-suite`, the branch diff never targeted the original checkout's protected dirty paths, and those paths remain present and dirty. Pre-change content hashes were not durably recorded, so this audit does not claim their bytes are unchanged.
+
+Reproducible original-checkout handoff snapshot immediately before push review (`rtk git -C /Users/swimmingliu/data/github-proj/Pixsembly status --short --untracked-files=all`):
+
+```text
+ M .codex/skills/pixsembly-cut/SKILL.md
+ M .codex/skills/pixsembly-cut/scripts/pixsembly_assets.py
+ M scripts/pixsembly_assets.py
+ M tests/test_pixsembly_assets.py
+?? .superpowers/brainstorm/.last-port
+?? .superpowers/brainstorm/.last-token
+?? .superpowers/brainstorm/65790-1783837545/content/artifact-contract-v1.html
+?? .superpowers/brainstorm/65790-1783837545/content/orchestrator-state-machine-v1.html
+?? .superpowers/brainstorm/65790-1783837545/content/skill-architecture-options.html
+?? .superpowers/brainstorm/65790-1783837545/content/skill-boundaries-v1.html
+?? .superpowers/brainstorm/65790-1783837545/content/skill-boundaries-v2.html
+?? .superpowers/brainstorm/65790-1783837545/content/testing-installation-v1.html
+?? .superpowers/brainstorm/65790-1783837545/content/waiting-for-spec-review.html
+?? .superpowers/brainstorm/65790-1783837545/state/server-instance-id
+?? .superpowers/brainstorm/65790-1783837545/state/server-stopped
+?? canvas/cowart-selection.json
+?? canvas/cowart-view-state.json
+?? canvas/pages/manifest.json
+?? canvas/pages/page/assets/pixsembly-landing-page-20260623-102222.png
+?? canvas/pages/page/cowart-canvas.json
+?? output/imagegen/env-right-code-test.png
+?? output/imagegen/env-right-code-test.png.json
+```
+
+Current SHA-256 snapshot for the four protected tracked files:
+
+```text
+1cb377c7ea1ab9b2185628e3ff7bfaaf9a1cda709a047edc4c93a11f5f46b8dd  .codex/skills/pixsembly-cut/SKILL.md
+3db82a30ba4b31258de04dd5ad7e5ddbf73793607a2c450d1d3710b6d6794b53  .codex/skills/pixsembly-cut/scripts/pixsembly_assets.py
+3db82a30ba4b31258de04dd5ad7e5ddbf73793607a2c450d1d3710b6d6794b53  scripts/pixsembly_assets.py
+a6d9e4fe359797b85f9d5285598b37b5684dce66607a0a8f29ef3972550dea2f  tests/test_pixsembly_assets.py
+```
 
 ## Audit disposition
 
-No proven product gap was found. Under the Task 6 constraint to fix only demonstrated defects, no production or test change was made. Remote publication is intentionally deferred to the parent agent's final branch review.
+No proven product defect was found. The all-eleven fresh behavior-probe requirement remains an evidence gap, not a demonstrated runtime defect. Under the Task 6 constraint to fix only demonstrated defects, no production or test change was made. Remote publication is intentionally deferred to the parent agent's final branch review.
