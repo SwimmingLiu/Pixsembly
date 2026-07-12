@@ -37,3 +37,5 @@ None known within Task 9 scope. Validation-stage visual correction and frontend 
 ## Follow-up hardening
 
 The writer now requires completed, orchestrator-approved assets state with mode-matched provenance; enforces closed recursive IR shapes and reserved/executable-content rejection; validates normalized stable token, breakpoint, interaction, binding, and evidence semantics; applies source-backed true-layer policy to base and responsive layouts; and publishes through held `O_NOFOLLOW` directory descriptors with descriptor-relative temporary creation, no-clobber linking, rollback, and parent-swap resistance.
+
+Reserved-field filtering now uses exact field names/patterns so legitimate IDs such as `prefix` and `fixed-header`, plus normal visible “fix” prose, remain valid. Recursive string scanning rejects unmistakable validation/visual-diff instruction payloads and React/JSX/CSS source. Prepared-asset evidence is an exact one-per-bound-asset set. Rollback records the writer link's device/inode and removes it only while ownership still matches, preserving a competitor replacement.

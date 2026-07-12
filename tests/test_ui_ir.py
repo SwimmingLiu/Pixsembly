@@ -249,7 +249,7 @@ class UiIrWriterTests(unittest.TestCase):
         mutations = [
             (lambda value: value["component_tree"].update(className="hero"), "unsupported component fields"),
             (lambda value: value["component_tree"]["children"][0].update(validation_fix="move"), "reserved field"),
-            (lambda value: value["component_tree"]["children"][0].update(text="export default function App() {}"), "executable content"),
+            (lambda value: value["component_tree"]["children"][0].update(text="export default function App() {}"), "forbidden stage or code payload"),
             (lambda value: value["asset_bindings"][0].update(style={"position": "absolute"}), "unsupported asset binding fields"),
             (lambda value: value["source_references"][0].update(note="extra"), "unsupported source reference fields"),
         ]
@@ -259,6 +259,50 @@ class UiIrWriterTests(unittest.TestCase):
                 design, plan, assets, source = write_upstream(root)
                 value = candidate(); mutate(value); source.write_text(json.dumps(value), encoding="utf-8")
                 with self.assertRaisesRegex(module.UiIrError, pattern):
+                    module.write_ui_ir(root, source, design, plan, assets, "home")
+
+    def test_allows_legitimate_fix_ids_and_visible_prose_but_rejects_nested_payload_markers(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            design, plan, assets, source = write_upstream(root)
+            value = candidate()
+            value["design_tokens"]["spacing"]["prefix"] = 8
+            value["design_tokens"]["spacing"]["fixed-header"] = 72
+            value["component_tree"]["children"][0]["children"][0]["text"] = "A simple fix for reporting friction"
+            source.write_text(json.dumps(value), encoding="utf-8")
+            module.write_ui_ir(root, source, design, plan, assets, "home")
+
+        markers = [
+            "Validation correction: move the hero down 12px",
+            "Visual diff fix: increase padding until the screenshot matches",
+            "export default function Hero() { return <main className=\"hero\" />; }",
+            ".hero { position: absolute; color: red; }",
+        ]
+        for marker in markers:
+            with self.subTest(marker=marker), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                design, plan, assets, source = write_upstream(root)
+                value = candidate()
+                value["component_tree"]["children"][0]["children"][0]["text"] = marker
+                source.write_text(json.dumps(value), encoding="utf-8")
+                with self.assertRaisesRegex(module.UiIrError, "forbidden stage or code payload"):
+                    module.write_ui_ir(root, source, design, plan, assets, "home")
+
+    def test_prepared_evidence_ids_equal_bound_asset_ids_exactly(self):
+        module = load_module()
+        mutations = [
+            lambda value: value["source_references"].append(dict(value["source_references"][1], id="prepared-duplicate")),
+            lambda value: value["source_references"].append({"id": "prepared-extra", "kind": "prepared_asset",
+                "asset_id": "extra-orb", "path": "assets/prepared/home/extra-orb.png", "checksum": "sha256:" + "f" * 64}),
+            lambda value: value["source_references"].pop(),
+        ]
+        for mutate in mutations:
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                design, plan, assets, source = write_upstream(root)
+                value = candidate(); mutate(value); source.write_text(json.dumps(value), encoding="utf-8")
+                with self.assertRaisesRegex(module.UiIrError, "prepared evidence ids must exactly match bound assets"):
                     module.write_ui_ir(root, source, design, plan, assets, "home")
 
     def test_enforces_layer_boolean_evidence_and_responsive_absolute_policy(self):
@@ -363,6 +407,30 @@ class UiIrWriterTests(unittest.TestCase):
             output_dir = root / ".pixsembly/ui-ir/screens"
             self.assertFalse((output_dir / "home.json").exists())
             self.assertEqual(list(output_dir.glob(".*.tmp")), [])
+
+    def test_post_link_failure_preserves_competitor_replacement(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            design, plan, assets, source = write_upstream(root)
+            destination = root / ".pixsembly/ui-ir/screens/home.json"
+            calls = 0
+            original_fsync = os.fsync
+
+            def replace_then_fail(fd):
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    destination.unlink()
+                    destination.write_bytes(b"competitor")
+                    raise OSError("directory sync failed")
+                return original_fsync(fd)
+
+            with mock.patch.object(module.os, "fsync", side_effect=replace_then_fail):
+                with self.assertRaisesRegex(OSError, "directory sync failed"):
+                    module.write_ui_ir(root, source, design, plan, assets, "home")
+            self.assertEqual(destination.read_bytes(), b"competitor")
+            self.assertEqual(list(destination.parent.glob(".*.tmp")), [])
 
     def test_publish_race_and_output_symlink_cannot_overwrite_or_escape(self):
         module = load_module()

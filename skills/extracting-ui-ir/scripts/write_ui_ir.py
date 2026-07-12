@@ -29,8 +29,23 @@ LAYOUT_FIELDS = {"mode", "direction", "columns", "anchor", "gap", "padding"}
 CHANGE_FIELDS = {"mode", "direction", "columns", "anchor", "gap", "padding"}
 EVENTS = {"click", "submit", "change", "hover", "focus"}
 ACTIONS = {"navigate", "toggle", "open", "close", "submit", "select"}
-RESERVED = re.compile(r"(?:framework|code|css|jsx|javascript|validation|correction|fix)", re.I)
-EXECUTABLE = re.compile(r"(?:<\s*(?:script|style|[A-Za-z][^>]*)>|\b(?:import|export)\s+|\bfunction\s+\w+\s*\(|=>|\bclassName\s*=)", re.I)
+FORBIDDEN_FIELDS = {
+    "framework_code", "react_code", "jsx", "css", "javascript", "validation_correction",
+    "validation_corrections", "validation_fix", "validation_fixes", "visual_diff_fix",
+    "visual_diff_correction", "correction_instructions", "fix_instructions",
+}
+FORBIDDEN_FIELD_PATTERNS = (
+    re.compile(r"^validation_(?:correction|fix)(?:es|s)?$"),
+    re.compile(r"^visual_diff_(?:correction|fix|instructions?)$"),
+    re.compile(r"^(?:react|jsx|css|javascript|framework)_(?:code|source|payload)$"),
+)
+PAYLOAD_MARKERS = (
+    re.compile(r"\bvalidation\s+(?:correction|fix)\s*:", re.I),
+    re.compile(r"\bvisual\s+diff\b[^\n]{0,80}\b(?:correction|fix|instruction)s?\s*:", re.I),
+    re.compile(r"\b(?:import|export)\s+(?:default\s+)?(?:function|class|const)\b", re.I),
+    re.compile(r"\bclassName\s*=|<\s*[A-Za-z][^>]*\/?>", re.I),
+    re.compile(r"(?:^|\s)[.#][A-Za-z_-][\w-]*\s*\{\s*[\w-]+\s*:\s*[^}]+\}", re.I),
+)
 
 
 class UiIrError(RuntimeError):
@@ -140,14 +155,15 @@ def confirmed_mockup(manifest: dict[str, Any], screen_id: str) -> dict[str, str]
 def reject_reserved(value: Any) -> None:
     if isinstance(value, dict):
         for key, child in value.items():
-            if RESERVED.search(str(key)):
+            normalized = str(key).lower().replace("-", "_")
+            if normalized in FORBIDDEN_FIELDS or any(pattern.fullmatch(normalized) for pattern in FORBIDDEN_FIELD_PATTERNS):
                 raise UiIrError(f"reserved field is forbidden: {key}")
             reject_reserved(child)
     elif isinstance(value, list):
         for child in value:
             reject_reserved(child)
-    elif isinstance(value, str) and EXECUTABLE.search(value):
-        raise UiIrError("executable content is forbidden in UI IR")
+    elif isinstance(value, str) and any(pattern.search(value) for pattern in PAYLOAD_MARKERS):
+        raise UiIrError("forbidden stage or code payload in UI IR")
 
 
 def number(value: Any, label: str, *, positive: bool = False) -> None:
@@ -344,6 +360,10 @@ def validate_candidate(candidate: dict[str, Any], screen_id: str, mockup: dict[s
             raise UiIrError("unsupported source reference fields")
         if not CHECKSUM.fullmatch(str(item.get("checksum", ""))):
             raise UiIrError(f"source reference checksum is malformed: {reference_id}")
+    prepared_evidence = [item for item in evidence if item.get("kind") == "prepared_asset"]
+    prepared_evidence_ids = [item.get("asset_id") for item in prepared_evidence]
+    if len(prepared_evidence_ids) != len(bound_assets) or set(prepared_evidence_ids) != bound_assets:
+        raise UiIrError("prepared evidence ids must exactly match bound assets")
     mockup_matches = [item for item in evidence if isinstance(item, dict) and item.get("kind") == "confirmed_mockup"]
     if len(mockup_matches) != 1 or mockup_matches[0].get("path") != mockup["path"] or mockup_matches[0].get("checksum") != mockup["checksum"]:
         raise UiIrError("source evidence does not match confirmed mockup")
@@ -373,7 +393,7 @@ def atomic_create(path: Path, value: dict[str, Any]) -> None:
     flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
     descriptors: list[int] = []
     temporary_name = f".{path.name}.{secrets.token_hex(12)}.tmp"
-    promoted = False
+    promoted_identity: tuple[int, int] | None = None
     try:
         current_fd = os.open(project_root, flags)
         descriptors.append(current_fd)
@@ -401,14 +421,17 @@ def atomic_create(path: Path, value: dict[str, Any]) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         os.link(temporary_name, path.name, src_dir_fd=current_fd, dst_dir_fd=current_fd, follow_symlinks=False)
-        promoted = True
+        promoted_stat = os.stat(path.name, dir_fd=current_fd, follow_symlinks=False)
+        promoted_identity = (promoted_stat.st_dev, promoted_stat.st_ino)
         os.unlink(temporary_name, dir_fd=current_fd)
         os.fsync(current_fd)
     except BaseException:
         if descriptors:
-            if promoted:
+            if promoted_identity is not None:
                 try:
-                    os.unlink(path.name, dir_fd=descriptors[-1])
+                    current_stat = os.stat(path.name, dir_fd=descriptors[-1], follow_symlinks=False)
+                    if (current_stat.st_dev, current_stat.st_ino) == promoted_identity:
+                        os.unlink(path.name, dir_fd=descriptors[-1])
                 except FileNotFoundError:
                     pass
             try:
