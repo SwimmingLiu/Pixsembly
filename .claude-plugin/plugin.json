@@ -1,0 +1,6 @@
+{
+  "name": "pixsembly",
+  "version": "1.0.0",
+  "description": "Reconstruct web interfaces from visual references.",
+  "skills": "./skills/"
+}

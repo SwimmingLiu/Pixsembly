@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pixsembly.dev/schemas/assets-plan.schema.json",
+  "title": "Pixsembly Assets Plan",
+  "type": "object",
+  "properties": {
+    "schema_version": {"type": "string"},
+    "assets": {"type": "array", "items": {"type": "object"}}
+  },
+  "additionalProperties": true
+}

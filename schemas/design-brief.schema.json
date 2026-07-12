@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pixsembly.dev/schemas/design-brief.schema.json",
+  "title": "Pixsembly Design Brief",
+  "type": "object",
+  "properties": {
+    "schema_version": {"type": "string"},
+    "summary": {"type": "string"},
+    "references": {"type": "array"},
+    "requirements": {"type": "array"}
+  },
+  "additionalProperties": true
+}

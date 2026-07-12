@@ -1,0 +1,12 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pixsembly.dev/schemas/ui-ir.schema.json",
+  "title": "Pixsembly UI Intermediate Representation",
+  "type": "object",
+  "properties": {
+    "schema_version": {"type": "string"},
+    "root": {"type": "object"},
+    "components": {"type": "array", "items": {"type": "object"}}
+  },
+  "additionalProperties": true
+}
