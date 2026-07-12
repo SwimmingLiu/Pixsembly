@@ -33,3 +33,20 @@ provider failures, and never performs image post-processing.
 - `git diff --check` passed.
 - Focused: 6 tests passed.
 - Full suite: 156 tests passed.
+
+## Findings remediation
+
+- Durable `generating` manifest records are written before each provider call and
+  replaced by `generated_raw` or a redacted `failed` record.
+- Interactive and automatic approval provenance are validated independently;
+  manifest version, status, mode, revision, and container types are enforced.
+- All post-start exceptions enter one redacted failure path with no chained CLI
+  traceback.
+- Destination directories are opened with `O_DIRECTORY|O_NOFOLLOW` before provider
+  work and publication uses `dir_fd`-relative `os.replace`, retaining the verified
+  directory identity across symlink swaps.
+- The Task 4 provider registry and adapters were copied into this skill and used
+  through a local facade; unknown providers are rejected and reference crops are
+  supplied through provider-specific request implementations.
+- Fresh remediation verification: 8 focused tests and 158 full-suite tests passed;
+  script compilation and diff checks passed.

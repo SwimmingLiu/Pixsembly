@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import importlib.util
 import json
+import os
 import re
 import shutil
 import sys
@@ -59,9 +60,17 @@ def confined(root: Path, relative: Any, prefix: tuple[str, ...]) -> Path:
 
 
 def validate_manifest(value: dict[str, Any]) -> None:
+    required = {"schema_version", "stage", "status", "mode", "revision", "inputs", "outputs", "approval", "errors", "created_by"}
+    if set(value) != required or value.get("schema_version") != "1.0" or value.get("stage") != "assets":
+        raise GenerationError("asset manifest has unsupported envelope")
+    if value.get("mode") not in {"interactive", "automatic"} or value.get("status") not in {"awaiting_approval", "in_progress", "completed", "failed", "stale"}:
+        raise GenerationError("asset manifest has unsupported status or mode")
+    if not isinstance(value.get("revision"), int) or isinstance(value["revision"], bool) or value["revision"] < 1:
+        raise GenerationError("asset manifest revision must be positive")
     approval = value.get("approval")
+    expected_approver = "user" if value.get("mode") == "interactive" else "automation"
     if (not isinstance(approval, dict) or approval.get("required") is not True
-            or approval.get("status") != "approved" or approval.get("approved_by") != "user"):
+            or approval.get("status") != "approved" or approval.get("approved_by") != expected_approver):
         raise GenerationError("asset manifest approval is required")
     if not isinstance(value.get("outputs"), list) or not isinstance(value.get("errors"), list):
         raise GenerationError("asset manifest has malformed records")
@@ -134,6 +143,28 @@ def atomic_manifest(path: Path, value: dict[str, Any]) -> None:
     temporary.replace(path)
 
 
+def preopen_destinations(jobs: list[dict[str, Any]]) -> list[int]:
+    fds = []
+    flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        for job in jobs:
+            job["output"].parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(job["output"].parent, flags)
+            for name in (job["output"].name, job["output"].name + ".json"):
+                try:
+                    os.stat(name, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise GenerationError(f"raw artifact already exists for {job['asset_id']}")
+            job["destination_fd"] = fd; fds.append(fd)
+        return fds
+    except Exception:
+        for fd in fds:
+            os.close(fd)
+        raise
+
+
 def run(args: argparse.Namespace) -> int:
     root = Path(args.project_root).expanduser().resolve()
     asset_root = root / ".pixsembly/assets"
@@ -144,10 +175,15 @@ def run(args: argparse.Namespace) -> int:
         print(json.dumps({"dry_run": True, "requests": [{"screen_id": j["screen_id"], "asset_id": j["asset_id"],
               "prompt": str(j["prompt_path"]), "reference_crop": str(j["reference_path"]), "output": str(j["output"])} for j in jobs]}, indent=2))
         return 0
+    destination_fds = preopen_destinations(jobs)
+    original_manifest = json.loads(json.dumps(manifest))
     txn = Path(tempfile.mkdtemp(prefix=".raw-assets-txn-", dir=asset_root))
     staged = []
     try:
         for job in jobs:
+            manifest["outputs"].append({"kind": "asset_raw", "status": "pending", "state": "generating",
+                "screen_id": job["screen_id"], "asset_id": job["asset_id"], "path": job["output_rel"], "attempts": 0})
+            atomic_manifest(manifest_path, manifest)
             last_error = None
             for attempt in range(1, args.max_attempts + 1):
                 try:
@@ -171,9 +207,10 @@ def run(args: argparse.Namespace) -> int:
         old_manifest = manifest_path.read_bytes()
         try:
             for job, image, meta, value in staged:
-                job["output"].parent.mkdir(parents=True, exist_ok=True)
-                image.replace(job["output"]); promoted.append(job["output"])
-                destination_meta = job["output"].with_suffix(".png.json"); meta.replace(destination_meta); promoted.append(destination_meta)
+                os.replace(image, job["output"].name, dst_dir_fd=job["destination_fd"]); promoted.append(job["output"])
+                destination_meta = job["output"].with_suffix(".png.json")
+                os.replace(meta, destination_meta.name, dst_dir_fd=job["destination_fd"]); promoted.append(destination_meta)
+                manifest["outputs"] = [item for item in manifest["outputs"] if not (item.get("kind") == "asset_raw" and item.get("asset_id") == job["asset_id"])]
                 manifest["outputs"].append({"kind": "asset_raw", "status": "completed", "state": "generated_raw",
                     "screen_id": job["screen_id"], "asset_id": job["asset_id"], "path": job["output_rel"], "checksum": value["output_checksum"],
                     "provider": value["provider"], "model": value["model"], "attempts": value["attempts"]})
@@ -184,15 +221,21 @@ def run(args: argparse.Namespace) -> int:
             manifest_path.write_bytes(old_manifest)
             raise
         return 0
-    except GenerationError as exc:
+    except Exception as exc:
         text = str(exc)
         asset_id = text.split(":", 1)[0] if ":" in text else "batch"
+        manifest = original_manifest
         manifest["errors"].append({"stage": "generation", "asset_id": asset_id, "state": "failed",
                                    "attempts": args.max_attempts, "message": "provider request failed (details redacted)"})
-        atomic_manifest(manifest_path, manifest)
-        raise
+        try:
+            atomic_manifest(manifest_path, manifest)
+        except Exception:
+            pass
+        raise GenerationError("asset generation failed (details redacted)") from None
     finally:
         shutil.rmtree(txn, ignore_errors=True)
+        for fd in destination_fds:
+            os.close(fd)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -209,7 +252,7 @@ def build_parser() -> argparse.ArgumentParser:
 def cli_main(argv: list[str] | None = None) -> int:
     try:
         return run(build_parser().parse_args(argv))
-    except (GenerationError, OSError, ValueError) as exc:
+    except Exception as exc:
         print(f"error: {exc}", file=sys.stderr); return 1
 
 

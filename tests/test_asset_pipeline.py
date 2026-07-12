@@ -483,6 +483,24 @@ class AssetGenerationTests(unittest.TestCase):
         help_text = self.generator.build_parser().format_help()
         self.assertIn("generate-assets", help_text)
 
+    def test_persists_generating_before_provider_and_accepts_automatic_approval(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); manifest_path = self.write_workspace(root)
+            manifest = json.loads(manifest_path.read_text()); manifest["mode"] = "automatic"
+            manifest["approval"]["approved_by"] = "automation"; manifest_path.write_text(json.dumps(manifest))
+            observed = []
+            def fake(**kwargs):
+                current = json.loads(manifest_path.read_text())
+                observed.append([item.get("state") for item in current["outputs"] if item.get("kind") == "asset_raw"])
+                return b"png", "image/png", "fake-provider", "fake-model"
+            with mock.patch.object(self.generator, "generate_raw", side_effect=fake):
+                self.assertEqual(self.generator.cli_main(["generate-assets", "--project-root", str(root)]), 0)
+            self.assertEqual(observed, [["generating"], ["generating", "generating"]])
+
+    def test_unsupported_provider_is_rejected_by_local_adapter(self):
+        with self.assertRaises(ValueError):
+            self.generator._IMAGE._PROVIDERS.resolve_model("model", provider_hint="made-up")
+
 
 class AssetPromptTestsContinued(unittest.TestCase):
     setUpClass = classmethod(AssetPromptTests.setUpClass.__func__)
