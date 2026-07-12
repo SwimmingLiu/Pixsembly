@@ -12,6 +12,7 @@ from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE_PATH = ROOT / "skills/planning-image-assets/scripts/asset_plan.py"
+PROMPT_MODULE_PATH = ROOT / "skills/writing-asset-prompts/scripts/asset_prompts.py"
 
 
 def load_module():
@@ -245,6 +246,132 @@ class AssetPipelineTests(unittest.TestCase):
         help_text = self.asset_plan.build_parser().format_help()
         for command in ("propose", "import", "review", "crop-refs"):
             self.assertIn(command, help_text)
+            self.assertNotIn("generate", help_text)
+
+
+class AssetPromptTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location("writing_asset_prompts", PROMPT_MODULE_PATH)
+        module = importlib.util.module_from_spec(spec)
+        assert spec.loader is not None
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        cls.prompts = module
+
+    def write_workspace(self, root: Path, *, approved: bool = True) -> tuple[Path, Path]:
+        assets = root / ".pixsembly/assets"
+        refs = assets / "refs/dashboard"
+        refs.mkdir(parents=True)
+        for asset_id in ("glass-orb", "hero-backdrop", "pending-art", "rejected-art"):
+            (refs / f"{asset_id}-crop.png").write_bytes(b"reference")
+        def asset(asset_id: str, status: str, category: str, label: str) -> dict:
+            return {
+                "id": asset_id, "label": label, "category": category, "status": status,
+                "directive": "ai_suggested", "rationale": f"Render {label}.",
+                "storage": {"final_path": f"assets/generated/dashboard/{asset_id}.png"},
+                "reference_crop": f"assets/refs/dashboard/{asset_id}-crop.png",
+                "history": [{"round": 1, "action": status, "note": "review"}],
+            }
+        plan = {
+            "schema_version": "1.0", "stage": "assets", "status": "awaiting_approval",
+            "review_round": 1, "project_name": "acme", "screens": [{
+                "id": "dashboard", "source_image": str(root / "dashboard.png"),
+                "width": 1200, "height": 800, "checksum": "sha256:" + "a" * 64,
+                "candidate_decisions": [], "assets": [
+                    asset("glass-orb", "confirmed", "complex_visual", "Glass orb with opaque white highlights and white etched stars"),
+                    asset("hero-backdrop", "confirmed", "full_bleed", "Edge-to-edge hero backdrop"),
+                    asset("pending-art", "proposed", "illustration", "Pending art"),
+                    asset("rejected-art", "rejected", "illustration", "Rejected art"),
+                ],
+            }],
+        }
+        manifest = {
+            "schema_version": "1.0", "stage": "assets", "status": "awaiting_approval",
+            "mode": "interactive", "revision": 3, "inputs": [], "outputs": [],
+            "approval": {"required": True, "status": "approved" if approved else "pending", "approved_by": "user" if approved else None},
+            "errors": [], "created_by": "test",
+        }
+        plan_path = assets / "assets-plan.json"
+        manifest_path = assets / "manifest.json"
+        plan_path.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+        manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        return plan_path, manifest_path
+
+    def test_write_prompts_renders_only_confirmed_assets_and_records_checksums(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plan_path, manifest_path = self.write_workspace(root)
+            original_plan = plan_path.read_bytes()
+            original_manifest = json.loads(manifest_path.read_text())
+
+            self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 0)
+
+            prompt_root = root / ".pixsembly/assets/prompts/dashboard"
+            self.assertEqual({p.name for p in prompt_root.iterdir()}, {"glass-orb.md", "hero-backdrop.md"})
+            self.assertEqual(plan_path.read_bytes(), original_plan)
+            updated = json.loads(manifest_path.read_text())
+            self.assertEqual({k: v for k, v in updated.items() if k != "outputs"}, {k: v for k, v in original_manifest.items() if k != "outputs"})
+            self.assertEqual({item["asset_id"] for item in updated["outputs"]}, {"glass-orb", "hero-backdrop"})
+            for item in updated["outputs"]:
+                self.assertEqual(item["kind"], "asset_prompt")
+                self.assertEqual(item["status"], "completed")
+                self.assertRegex(item["checksum"], r"^sha256:[0-9a-f]{64}$")
+
+    def test_transparent_prompt_preserves_internal_whites_and_has_exact_anti_fringe_constraints(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.write_workspace(root)
+            self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 0)
+            prompt = (root / ".pixsembly/assets/prompts/dashboard/glass-orb.md").read_text()
+            self.assertIn("perfectly flat solid #00ff00 background", prompt)
+            self.assertIn("No surrounding dashboard UI.", prompt)
+            self.assertIn("Preserve legitimate internal white highlights and white subject details; do not remove or make them transparent.", prompt)
+            self.assertIn("No key-color spill, fringe, halo, glow, matte outline, or color contamination on the subject edges.", prompt)
+            self.assertNotIn("remove all white", prompt.lower())
+            self.assertNotIn("complete UI", prompt)
+
+    def test_full_bleed_prompt_is_opaque_and_omits_key_color(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.write_workspace(root)
+            self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 0)
+            prompt = (root / ".pixsembly/assets/prompts/dashboard/hero-backdrop.md").read_text()
+            self.assertIn("Render as an opaque full-bleed rectangular image.", prompt)
+            self.assertIn("Do not add transparency.", prompt)
+            for forbidden in ("#00ff00", "key color", "key-color"):
+                self.assertNotIn(forbidden, prompt.lower())
+
+    def test_write_prompts_requires_approved_manifest_before_any_write(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, manifest_path = self.write_workspace(root, approved=False)
+            before = manifest_path.read_bytes()
+            self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 1)
+            self.assertFalse((root / ".pixsembly/assets/prompts").exists())
+            self.assertEqual(manifest_path.read_bytes(), before)
+
+    def test_prompt_batch_is_immutable_and_preflighted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _, manifest_path = self.write_workspace(root)
+            prompt = root / ".pixsembly/assets/prompts/dashboard/hero-backdrop.md"
+            prompt.parent.mkdir(parents=True)
+            prompt.write_text("user-owned prompt\n", encoding="utf-8")
+            before_manifest = manifest_path.read_bytes()
+
+            self.assertEqual(self.prompts.cli_main(["write-prompts", "--project-root", str(root)]), 1)
+
+            self.assertEqual(prompt.read_text(), "user-owned prompt\n")
+            self.assertFalse((prompt.parent / "glass-orb.md").exists())
+            self.assertEqual(manifest_path.read_bytes(), before_manifest)
+
+    def test_prompt_module_excludes_provider_and_processing_responsibilities(self):
+        text = PROMPT_MODULE_PATH.read_text(encoding="utf-8")
+        for forbidden in ("subprocess", "image_gen", "postprocess", "remove_chroma", "planning-image-assets"):
+            self.assertNotIn(forbidden, text)
+        help_text = self.prompts.build_parser().format_help()
+        self.assertIn("write-prompts", help_text)
         self.assertNotIn("generate", help_text)
 
 

@@ -1,0 +1,191 @@
+#!/usr/bin/env python3
+"""Render approved asset-plan entries into deterministic prompt artifacts."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+
+SAFE_SLUG = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+PLAN_KEYS = {"schema_version", "stage", "status", "review_round", "project_name", "screens"}
+SCREEN_KEYS = {"id", "source_image", "width", "height", "checksum", "assets", "candidate_decisions"}
+ASSET_KEYS = {"id", "label", "category", "status", "directive", "rationale", "storage", "reference_crop", "history", "source_bbox"}
+MANIFEST_KEYS = {"schema_version", "stage", "status", "mode", "revision", "inputs", "outputs", "approval", "errors", "created_by"}
+OPAQUE_CATEGORIES = {"full_bleed", "full-bleed", "background_image", "full_bleed_background"}
+
+
+class AssetPromptError(RuntimeError):
+    pass
+
+
+def read_object(path: Path) -> dict[str, Any]:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise AssetPromptError(f"unable to read JSON object: {path}") from exc
+    if not isinstance(value, dict):
+        raise AssetPromptError(f"expected JSON object: {path}")
+    return value
+
+
+def atomic_write(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.tmp")
+    temporary.write_text(content, encoding="utf-8")
+    temporary.replace(path)
+
+
+def sha256_text(content: str) -> str:
+    return "sha256:" + hashlib.sha256(content.encode("utf-8")).hexdigest()
+
+
+def require_slug(value: Any, field: str) -> str:
+    if not isinstance(value, str) or not SAFE_SLUG.fullmatch(value):
+        raise AssetPromptError(f"{field} must be a safe ASCII slug")
+    return value
+
+
+def require_text(value: Any, field: str) -> str:
+    if not isinstance(value, str) or not value.strip() or "\n" in value or "\r" in value:
+        raise AssetPromptError(f"{field} must be non-empty single-line text")
+    return value.strip()
+
+
+def validate_relative_path(value: Any, *, prefix: tuple[str, ...], field: str) -> str:
+    if not isinstance(value, str):
+        raise AssetPromptError(f"{field} must be a relative path")
+    path = Path(value)
+    if path.is_absolute() or ".." in path.parts or path.parts[:len(prefix)] != prefix or len(path.parts) != len(prefix) + 1:
+        raise AssetPromptError(f"{field} must stay under {'/'.join(prefix)}")
+    return value
+
+
+def validate_plan(plan: dict[str, Any], project_root: Path) -> list[tuple[str, dict[str, Any]]]:
+    if set(plan) != PLAN_KEYS or plan.get("schema_version") != "1.0" or plan.get("stage") != "assets":
+        raise AssetPromptError("assets-plan has an unsupported top-level schema")
+    require_text(plan.get("status"), "assets-plan.status")
+    if not isinstance(plan.get("review_round"), int) or isinstance(plan["review_round"], bool) or plan["review_round"] < 1:
+        raise AssetPromptError("assets-plan review_round must be positive")
+    require_text(plan.get("project_name"), "project_name")
+    screens = plan.get("screens")
+    if not isinstance(screens, list) or not screens:
+        raise AssetPromptError("assets-plan screens must be non-empty")
+    confirmed: list[tuple[str, dict[str, Any]]] = []
+    seen: set[tuple[str, str]] = set()
+    for screen in screens:
+        if not isinstance(screen, dict) or set(screen) != SCREEN_KEYS:
+            raise AssetPromptError("screen has unsupported fields")
+        screen_id = require_slug(screen.get("id"), "screen.id")
+        if not isinstance(screen.get("assets"), list):
+            raise AssetPromptError("screen.assets must be a list")
+        for asset in screen["assets"]:
+            if not isinstance(asset, dict) or not set(asset).issubset(ASSET_KEYS):
+                raise AssetPromptError("asset has unsupported fields")
+            asset_id = require_slug(asset.get("id"), "asset.id")
+            if (screen_id, asset_id) in seen:
+                raise AssetPromptError("duplicate asset id")
+            seen.add((screen_id, asset_id))
+            if asset.get("status") not in {"proposed", "confirmed", "rejected"}:
+                raise AssetPromptError("asset has unsupported review status")
+            require_text(asset.get("label"), "asset.label")
+            require_text(asset.get("category"), "asset.category")
+            reference = validate_relative_path(asset.get("reference_crop"), prefix=("assets", "refs", screen_id), field="asset.reference_crop")
+            if asset["status"] == "confirmed":
+                crop_path = (project_root / ".pixsembly" / reference).resolve()
+                expected_root = (project_root / ".pixsembly/assets/refs" / screen_id).resolve()
+                if not crop_path.is_file() or expected_root not in crop_path.parents:
+                    raise AssetPromptError(f"reference crop not found or unsafe: {reference}")
+                confirmed.append((screen_id, asset))
+    return confirmed
+
+
+def validate_manifest(manifest: dict[str, Any]) -> None:
+    if set(manifest) != MANIFEST_KEYS or manifest.get("schema_version") != "1.0" or manifest.get("stage") != "assets":
+        raise AssetPromptError("assets manifest has an unsupported schema")
+    if manifest.get("mode") not in {"interactive", "automatic"}:
+        raise AssetPromptError("assets manifest has an unsupported mode")
+    for field in ("inputs", "outputs", "errors"):
+        if not isinstance(manifest.get(field), list):
+            raise AssetPromptError(f"assets manifest {field} must be a list")
+    approval = manifest.get("approval")
+    expected = "automation" if manifest["mode"] == "automatic" else "user"
+    if not isinstance(approval, dict) or set(approval) != {"required", "status", "approved_by"}:
+        raise AssetPromptError("assets manifest approval has an unsupported schema")
+    if approval != {"required": True, "status": "approved", "approved_by": expected}:
+        raise AssetPromptError(f"assets manifest requires strict approved_by {expected} approval")
+
+
+def choose_key_color(asset: dict[str, Any]) -> str:
+    text = " ".join((str(asset.get("label", "")), str(asset.get("rationale", "")))).lower()
+    return "#ff00ff" if "green" in text else "#00ff00"
+
+
+def render_prompt(asset: dict[str, Any], screen_id: str, template_dir: Path) -> str:
+    category = str(asset["category"]).lower()
+    opaque = category in OPAQUE_CATEGORIES
+    template = (template_dir / ("opaque.md" if opaque else "transparent.md")).read_text(encoding="utf-8")
+    values = {
+        "asset_id": require_slug(asset["id"], "asset.id"),
+        "label": require_text(asset["label"], "asset.label"),
+        "reference_crop": validate_relative_path(asset["reference_crop"], prefix=("assets", "refs", screen_id), field="asset.reference_crop"),
+        "key_color": choose_key_color(asset),
+    }
+    return template.format_map(values).rstrip() + "\n"
+
+
+def write_prompts(project_root: Path) -> list[dict[str, Any]]:
+    root = project_root.expanduser().resolve()
+    assets_dir = root / ".pixsembly/assets"
+    plan = read_object(assets_dir / "assets-plan.json")
+    manifest_path = assets_dir / "manifest.json"
+    manifest = read_object(manifest_path)
+    confirmed = validate_plan(plan, root)
+    validate_manifest(manifest)
+    template_dir = Path(__file__).resolve().parents[1] / "templates"
+    rendered: list[tuple[Path, str, dict[str, Any]]] = []
+    for screen_id, asset in confirmed:
+        content = render_prompt(asset, screen_id, template_dir)
+        relative = Path("assets/prompts") / screen_id / f"{asset['id']}.md"
+        destination = assets_dir / "prompts" / screen_id / f"{asset['id']}.md"
+        record = {"kind": "asset_prompt", "status": "completed", "screen_id": screen_id, "asset_id": asset["id"], "path": relative.as_posix(), "checksum": sha256_text(content)}
+        rendered.append((destination, content, record))
+    for destination, content, _ in rendered:
+        if destination.exists() and destination.read_text(encoding="utf-8") != content:
+            raise AssetPromptError(f"refusing to overwrite immutable prompt: {destination}")
+    records = [record for _, _, record in rendered]
+    retained = [item for item in manifest["outputs"] if item.get("kind") != "asset_prompt"]
+    updated = dict(manifest)
+    updated["outputs"] = retained + records
+    for destination, content, _ in rendered:
+        if not destination.exists():
+            atomic_write(destination, content)
+    atomic_write(manifest_path, json.dumps(updated, ensure_ascii=False, indent=2) + "\n")
+    return records
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Render approved asset prompts")
+    commands = parser.add_subparsers(dest="command", required=True)
+    write = commands.add_parser("write-prompts", help="write confirmed asset prompts")
+    write.add_argument("--project-root", type=Path, required=True)
+    return parser
+
+
+def cli_main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        records = write_prompts(args.project_root)
+        print(json.dumps({"written": len(records)}, sort_keys=True))
+        return 0
+    except (AssetPromptError, OSError, KeyError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(cli_main())
