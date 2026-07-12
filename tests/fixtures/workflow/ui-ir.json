@@ -2,7 +2,7 @@
   "schema_version": "1.0",
   "project": {"id": "acme", "name": "Acme"},
   "screen": {"id": "home", "name": "Home"},
-  "viewport": {"width": 80, "height": 60, "unit": "px"},
+  "viewport": {"width": 800, "height": 600, "unit": "px"},
   "breakpoints": [{"id": "mobile", "max_width": 767}],
   "design_tokens": {
     "colors": {"surface": "#ffffff", "text": "#17212b", "accent": "#6750a4"},
@@ -14,5 +14,10 @@
   "asset_bindings": [],
   "interactions": [],
   "confidence": 1.0,
-  "source_references": []
+  "source_references": [{
+    "id": "mockup-home-r1",
+    "kind": "confirmed_mockup",
+    "path": "design/mockups/home/1.png",
+    "checksum": "sha256:68feb362078bd93488d543fd9e6594a5a913176b74587a0cd0d6bebd7857513b"
+  }]
 }

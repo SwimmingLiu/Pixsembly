@@ -44,6 +44,70 @@ def _output_ready(manifest: dict, kind: str) -> bool:
     return bool(matching) and matching[-1].get("status") == "completed"
 
 
+def _artifact_path(project_root: Path, value: object) -> Path | None:
+    if not isinstance(value, str):
+        return None
+    relative = Path(value)
+    if relative.is_absolute() or ".." in relative.parts:
+        return None
+    base = project_root if relative.parts[:1] == (".pixsembly",) else project_root / ".pixsembly"
+    candidate = (base / relative).resolve()
+    boundary = (project_root / ".pixsembly").resolve()
+    return candidate if candidate.is_relative_to(boundary) else None
+
+
+def _verified_output(project_root: Path, manifest: dict, kind: str) -> dict | None:
+    for item in reversed(manifest["outputs"]):
+        if item.get("kind") != kind or item.get("status") != "completed":
+            continue
+        path = _artifact_path(project_root, item.get("path"))
+        expected = item.get("checksum") or item.get("sha256")
+        if path is not None and path.is_file() and expected in {sha256_file(path), f"sha256:{sha256_file(path)}"}:
+            return item
+    return None
+
+
+def _validated_ui_ir_entry(project_root: Path, manifest: dict) -> bool:
+    ir = _verified_output(project_root, manifest, "ui_ir")
+    validation = _verified_output(project_root, manifest, "ui_ir_validation")
+    if ir is None or validation is None:
+        return False
+    try:
+        report = read_json(_artifact_path(project_root, validation["path"]))
+    except (OSError, ValueError, TypeError):
+        return False
+    ir_path = _artifact_path(project_root, ir["path"])
+    return report.get("schema_version") == "1.0" and report.get("valid") is True and report.get("source_checksum") == f"sha256:{sha256_file(ir_path)}"
+
+
+def _invalidate_changed_mockup(project_root: Path) -> None:
+    path = _manifest_path(project_root, "design")
+    if not path.exists():
+        return
+    value = read_json(path)
+    try:
+        validate_manifest(value)
+    except ValueError:
+        return
+    changed = False
+    for item in value["outputs"]:
+        if item.get("kind") != "ui_mockup" or item.get("status") != "completed":
+            continue
+        artifact = _artifact_path(project_root, item.get("path"))
+        expected = item.get("checksum") or item.get("sha256")
+        if expected is None:
+            continue
+        actual = sha256_file(artifact) if artifact is not None and artifact.is_file() else None
+        if expected not in {actual, f"sha256:{actual}" if actual else None}:
+            item["status"] = "stale"
+            changed = True
+    if changed:
+        value["revision"] += 1
+        atomic_write_json(path, value)
+        from scripts.pixsembly_contracts import invalidate_downstream
+        invalidate_downstream(project_root, "design")
+
+
 def _invalid_manifest(stage: str, manifest: dict) -> dict[str, str] | None:
     reason = manifest.get("__invalid__")
     if reason:
@@ -81,20 +145,55 @@ def _correction_file(project_root: Path, manifest: dict) -> str | None:
         path = output.get("path")
         if not isinstance(path, str):
             continue
-        candidate = (project_root / path).resolve()
+        candidate = _artifact_path(project_root, path)
+        if candidate is None:
+            continue
         if not candidate.is_relative_to(allowed_root) or candidate.parent == allowed_root:
             continue
         if not candidate.is_file():
             continue
-        expected = output.get("sha256")
-        if expected is not None and expected != f"sha256:{sha256_file(candidate)}":
+        expected = output.get("checksum") or output.get("sha256")
+        if expected is not None and expected not in {sha256_file(candidate), f"sha256:{sha256_file(candidate)}"}:
             continue
-        return path
+        return candidate.relative_to(project_root.resolve()).as_posix()
     return None
+
+
+def _route_frontend_and_verification(project_root: Path) -> dict[str, str]:
+    frontend = _manifest(project_root, "frontend")
+    if frontend is not None:
+        invalid = _invalid_manifest("frontend", frontend)
+        if invalid:
+            return invalid
+    if frontend is None or frontend["status"] in {"not_started", "stale", "failed"} or not _output_ready(frontend, "frontend_source"):
+        return _specialist("generating-frontend")
+    verification = _manifest(project_root, "verification")
+    if verification is not None:
+        invalid = _invalid_manifest("verification", verification)
+        if invalid:
+            return invalid
+    if verification is None or verification["status"] in {"not_started", "running", "stale"}:
+        return _specialist("verifying-visual-fidelity")
+    if verification["status"] == "failed":
+        correction = _correction_file(project_root, verification)
+        return _specialist("generating-frontend", correction_file=correction) if correction else _specialist("verifying-visual-fidelity")
+    return {"action": "complete", "stage": "verification"}
 
 
 def next_action(project_root: Path) -> dict[str, str]:
     """Return the one next workflow action from persisted manifests."""
+    _invalidate_changed_mockup(project_root)
+    entry_assets = _manifest(project_root, "assets")
+    entry_ui_ir = _manifest(project_root, "ui-ir")
+    if (
+        entry_assets is not None
+        and entry_ui_ir is not None
+        and _invalid_manifest("assets", entry_assets) is None
+        and _invalid_manifest("ui-ir", entry_ui_ir) is None
+        and _verified_output(project_root, entry_assets, "prepared_asset") is not None
+        and _validated_ui_ir_entry(project_root, entry_ui_ir)
+    ):
+        return _route_frontend_and_verification(project_root)
     design = _manifest(project_root, "design")
     if design is None:
         return _specialist("writing-design-prompts")
@@ -107,6 +206,8 @@ def next_action(project_root: Path) -> dict[str, str]:
         if not _output_ready(design, "design_prompt"):
             return _specialist("writing-design-prompts")
         return _specialist("generating-ui-mockups")
+    if not _output_ready(design, "design_prompt") and _verified_output(project_root, design, "ui_mockup") is None:
+        return _specialist("writing-design-prompts")
     gate = _approval_gate(design, "design", "request_mockup_approval")
     if gate:
         return gate
@@ -124,10 +225,10 @@ def next_action(project_root: Path) -> dict[str, str]:
         ui_ir is not None
         and _invalid_manifest("ui-ir", ui_ir) is None
         and ui_ir["status"] == "completed"
-        and _output_ready(ui_ir, "ui_ir")
-        and _output_ready(ui_ir, "ui_ir_validation")
+        and _validated_ui_ir_entry(project_root, ui_ir)
     )
-    if not (_output_ready(assets, "prepared_asset") and ui_ir_ready):
+    prepared_entry = _verified_output(project_root, assets, "prepared_asset") is not None
+    if not (prepared_entry and ui_ir_ready):
         if not _output_ready(assets, "asset_plan"):
             return _specialist("planning-image-assets")
         gate = _approval_gate(assets, "assets", "request_asset_plan_approval")
@@ -152,31 +253,7 @@ def next_action(project_root: Path) -> dict[str, str]:
     if not _output_ready(ui_ir, "ui_ir_validation"):
         return _specialist("validating-ui-ir")
 
-    frontend = _manifest(project_root, "frontend")
-    if frontend is not None:
-        invalid = _invalid_manifest("frontend", frontend)
-        if invalid:
-            return invalid
-    if (
-        frontend is None
-        or frontend["status"] in {"not_started", "stale", "failed"}
-        or not _output_ready(frontend, "frontend_source")
-    ):
-        return _specialist("generating-frontend")
-
-    verification = _manifest(project_root, "verification")
-    if verification is not None:
-        invalid = _invalid_manifest("verification", verification)
-        if invalid:
-            return invalid
-    if verification is None or verification["status"] in {"not_started", "running", "stale"}:
-        return _specialist("verifying-visual-fidelity")
-    if verification["status"] == "failed":
-        correction = _correction_file(project_root, verification)
-        if correction:
-            return _specialist("generating-frontend", correction_file=correction)
-        return _specialist("verifying-visual-fidelity")
-    return {"action": "complete", "stage": "verification"}
+    return _route_frontend_and_verification(project_root)
 
 
 def approve_stage(project_root: Path, stage: str, approved_by: str) -> None:

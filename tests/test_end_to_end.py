@@ -1,175 +1,177 @@
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
 from PIL import Image
 
-
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "tests/fixtures/workflow"
+STATE = ROOT / "skills/using-pixsembly/scripts/pixsembly_state.py"
+GENERATOR = ROOT / "skills/generating-image-assets/scripts/generate_assets.py"
+VALIDATOR = ROOT / "skills/validating-ui-ir/scripts/validate_ui_ir.py"
+VERIFIER = ROOT / "skills/verifying-visual-fidelity/scripts/compare_mockup.py"
 
 
 def load(name: str, relative: str):
-    path = ROOT / relative
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    spec.loader.exec_module(module)
-    return module
+    spec = importlib.util.spec_from_file_location(name, ROOT / relative)
+    module = importlib.util.module_from_spec(spec); assert spec.loader is not None
+    spec.loader.exec_module(module); return module
 
 
-def output(kind: str, path: str | None = None, **extra) -> dict:
-    return {"kind": kind, "status": "completed", "path": path or f"{kind}.json", **extra}
+def cli(script: Path, *args: str, cwd: Path | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run([sys.executable, str(script), *map(str, args)], cwd=cwd, text=True, capture_output=True)
 
 
-def manifest(stage: str, outputs: list[dict], *, status: str = "completed", mode: str = "interactive", approval: bool = False) -> dict:
-    return {
-        "schema_version": "1.0", "stage": stage, "status": status, "mode": mode,
-        "revision": 0, "inputs": [], "outputs": outputs,
-        "approval": {"required": approval, "status": "pending" if approval else "not_required", "approved_by": "automation" if mode == "automatic" and not approval else None},
-        "errors": [], "created_by": "test-end-to-end",
-    }
+def digest(path: Path) -> str:
+    return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def artifact(kind: str, path: str, file: Path, **extra) -> dict:
+    return {"kind": kind, "status": "completed", "path": path, "checksum": digest(file), **extra}
+
+
+def manifest(stage: str, outputs: list[dict], *, status="completed", mode="interactive", gate=False) -> dict:
+    actor = "automation" if mode == "automatic" else None
+    return {"schema_version": "1.0", "stage": stage, "status": status, "mode": mode, "revision": 0,
+            "inputs": [], "outputs": outputs,
+            "approval": {"required": gate, "status": "pending" if gate else "not_required", "approved_by": actor if not gate else None},
+            "errors": [], "created_by": "test-end-to-end"}
 
 
 def write_manifest(root: Path, value: dict) -> Path:
-    path = root / ".pixsembly" / value["stage"] / "manifest.json"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value), encoding="utf-8")
-    return path
+    path = root / ".pixsembly" / value["stage"] / "manifest.json"; path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value), encoding="utf-8"); return path
 
 
-def approved(value: dict, actor: str = "user") -> dict:
-    value["status"] = "completed"
-    value["mode"] = "automatic" if actor == "automation" else "interactive"
-    value["approval"] = {"required": True, "status": "approved", "approved_by": actor}
-    return value
+def approve(root: Path, stage: str, actor="user") -> dict:
+    result = cli(STATE, "approve", root, stage, "--approved-by", actor)
+    if result.returncode: raise AssertionError(result.stderr)
+    return json.loads((root / ".pixsembly" / stage / "manifest.json").read_text())
 
 
-def completed_through_frontend(root: Path, mode: str = "interactive") -> None:
-    actor = "automation" if mode == "automatic" else "user"
-    write_manifest(root, approved(manifest("design", [output("design_prompt"), output("ui_mockup")], approval=True), actor))
-    write_manifest(root, approved(manifest("assets", [output("asset_plan"), output("asset_prompt"), output("raw_asset"), output("prepared_asset")], approval=True), actor))
-    write_manifest(root, manifest("ui-ir", [output("ui_ir"), output("ui_ir_validation")], mode=mode))
-    write_manifest(root, manifest("frontend", [output("frontend_source")], mode=mode))
+def next_action(root: Path) -> dict:
+    result = cli(STATE, "next", root)
+    if result.returncode: raise AssertionError(result.stderr)
+    return json.loads(result.stdout)
+
+
+def write_generation_workspace(root: Path) -> Path:
+    assets = root / ".pixsembly/assets"; refs = assets / "refs/home"; prompts = assets / "prompts/home"
+    refs.mkdir(parents=True); prompts.mkdir(parents=True); plan_assets=[]; records=[]
+    for asset_id in ("hero-orb", "hero-backdrop"):
+        ref=refs/f"{asset_id}-crop.png"; shutil.copyfile(FIXTURES/"mockup.png", ref)
+        prompt=prompts/f"{asset_id}.md"; prompt.write_text(f"Render {asset_id}.")
+        records.append(artifact("asset_prompt", f"assets/prompts/home/{asset_id}.md", prompt, screen_id="home", asset_id=asset_id))
+        plan_assets.append({"id":asset_id,"label":asset_id,"category":"illustration","status":"confirmed","directive":"ai_candidate","rationale":"workflow fixture","storage":{"final_path":f"assets/generated/home/{asset_id}.png"},"reference_crop":f"assets/refs/home/{asset_id}-crop.png","history":[{"round":1,"action":"confirmed","note":"fixture"}]})
+    plan={"schema_version":"1.0","stage":"assets","status":"awaiting_approval","review_round":1,"project_name":"Acme","screens":[{"id":"home","source_image":str(FIXTURES/"mockup.png"),"width":80,"height":60,"checksum":digest(FIXTURES/"mockup.png"),"candidate_decisions":[],"assets":plan_assets}]}
+    (assets/"assets-plan.json").write_text(json.dumps(plan))
+    value=manifest("assets",records,gate=True); value["status"]="completed"; value["approval"]={"required":True,"status":"approved","approved_by":"user"}
+    return write_manifest(root,value)
 
 
 class EndToEndWorkflowTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.state = load("e2e_state", "skills/using-pixsembly/scripts/pixsembly_state.py")
-        cls.contracts = load("e2e_contracts", "scripts/pixsembly_contracts.py")
-        cls.assets = load("e2e_assets", "skills/generating-image-assets/scripts/generate_assets.py")
-        cls.compare = load("e2e_compare", "skills/verifying-visual-fidelity/scripts/compare_mockup.py")
-        cls.fake_provider = load("e2e_fake_provider", "tests/fakes/fake_image_provider.py")
+        cls.fake = load("workflow_fake", "tests/fakes/fake_image_provider.py")
 
-    def test_interactive_run_pauses_at_both_approval_gates(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            design = manifest("design", [output("design_prompt"), output("ui_mockup")], status="awaiting_approval", approval=True)
-            write_manifest(root, design)
-            self.assertEqual(self.state.next_action(root)["action"], "request_mockup_approval")
-            self.state.approve_stage(root, "design", "user")
-            self.assertEqual(self.state.next_action(root)["skill"], "planning-image-assets")
-            assets = manifest("assets", [output("asset_plan")], status="awaiting_approval", approval=True)
-            write_manifest(root, assets)
-            self.assertEqual(self.state.next_action(root)["action"], "request_asset_plan_approval")
-            self.state.approve_stage(root, "assets", "user")
-            self.assertEqual(self.state.next_action(root)["skill"], "writing-asset-prompts")
+    def test_interactive_cli_pauses_at_both_gates_until_user_approval_is_recorded(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); mockup=root/".pixsembly/design/mockups/home/1.png"; mockup.parent.mkdir(parents=True); shutil.copyfile(FIXTURES/"mockup.png",mockup)
+            prompt=root/".pixsembly/design/prompts/home.md"; prompt.parent.mkdir(parents=True,exist_ok=True); prompt.write_text("home")
+            write_manifest(root,manifest("design",[artifact("design_prompt","design/prompts/home.md",prompt),artifact("ui_mockup","design/mockups/home/1.png",mockup)],status="awaiting_approval",gate=True))
+            self.assertEqual(next_action(root)["action"],"request_mockup_approval")
+            self.assertEqual(approve(root,"design")["approval"]["approved_by"],"user")
+            plan=root/".pixsembly/assets/assets-plan.json"; plan.parent.mkdir(parents=True); plan.write_text("{}")
+            write_manifest(root,manifest("assets",[artifact("asset_plan","assets/assets-plan.json",plan)],status="awaiting_approval",gate=True))
+            self.assertEqual(next_action(root)["action"],"request_asset_plan_approval")
+            self.assertEqual(approve(root,"assets")["approval"]["approved_by"],"user")
+            self.assertEqual(next_action(root)["skill"],"writing-asset-prompts")
 
-    def test_automatic_run_records_both_approvals_and_reaches_verification(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for stage, outputs in (("design", [output("design_prompt"), output("ui_mockup")]), ("assets", [output("asset_plan")])):
-                write_manifest(root, manifest(stage, outputs, status="awaiting_approval", approval=True))
-                result = self.state._automatic(root)
-                self.assertEqual(result["approved_by"], "automation")
-                value = json.loads((root / ".pixsembly" / stage / "manifest.json").read_text())
-                self.assertEqual(value["approval"]["approved_by"], "automation")
-                if stage == "design":
-                    continue
-            completed_through_frontend(root, mode="automatic")
-            self.assertEqual(self.state.next_action(root), {"action": "run_specialist", "skill": "verifying-visual-fidelity"})
+    def test_automatic_cli_records_automation_at_both_gates_and_reaches_verification(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            for stage, kinds in (("design",("design_prompt","ui_mockup")),("assets",("asset_plan",))):
+                outputs=[]
+                for kind in kinds:
+                    p=root/".pixsembly"/stage/f"{kind}.json"; p.parent.mkdir(parents=True,exist_ok=True); p.write_text("{}")
+                    outputs.append(artifact(kind,f"{stage}/{kind}.json",p))
+                write_manifest(root,manifest(stage,outputs,status="awaiting_approval",gate=True))
+                result=cli(STATE,"automatic",root); self.assertEqual(result.returncode,0,result.stderr)
+                self.assertEqual(json.loads(result.stdout)["approved_by"],"automation")
+            for stage,kinds in (("assets",("asset_plan","asset_prompt","raw_asset","prepared_asset")),("ui-ir",("ui_ir","ui_ir_validation")),("frontend",("frontend_source",))):
+                outputs=[]
+                for kind in kinds:
+                    p=root/".pixsembly"/stage/f"{kind}.json"; p.parent.mkdir(parents=True,exist_ok=True); p.write_text("{}")
+                    outputs.append(artifact(kind,f"{stage}/{kind}.json",p))
+                value=manifest(stage,outputs,mode="automatic"); value["approval"]["approved_by"]="automation"
+                if stage=="assets": value["approval"]={"required":True,"status":"approved","approved_by":"automation"}
+                write_manifest(root,value)
+            self.assertEqual(next_action(root)["skill"],"verifying-visual-fidelity")
 
-    def test_interrupted_raw_generation_resumes_only_missing_outputs(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            raw = root / ".pixsembly/assets/raw/home/hero-orb.png"
-            raw.parent.mkdir(parents=True)
-            shutil.copyfile(FIXTURES / "mockup.png", raw)
-            plan = {"screens": [{"id": "home", "assets": [{"id": "hero-orb"}, {"id": "hero-backdrop"}]}]}
-            manifest_value = {"outputs": [output(
-                "raw_asset", "assets/raw/home/hero-orb.png", screen_id="home", asset_id="hero-orb",
-                checksum=self.assets.checksum(raw),
-            )]}
-            missing = self.assets.missing_asset_ids(root, plan, manifest_value)
-            self.assertEqual(missing, [("home", "hero-backdrop")])
-            provider = self.fake_provider.FakeImageProvider(FIXTURES / "mockup.png")
-            for _, asset_id in missing:
-                provider.generate(asset_id)
-            self.assertEqual(provider.calls, ["hero-backdrop"])
+    def test_generation_cli_resumes_only_missing_output_and_preserves_valid_raw(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); mp=write_generation_workspace(root); raw=root/".pixsembly/assets/raw/home"; raw.mkdir(parents=True)
+            existing=raw/"hero-orb.png"; shutil.copyfile(FIXTURES/"mockup.png",existing); existing_meta=existing.with_suffix(".png.json"); existing_meta.write_text("{\"existing\":true}")
+            value=json.loads(mp.read_text()); value["outputs"].append(artifact("asset_raw","assets/raw/home/hero-orb.png",existing,screen_id="home",asset_id="hero-orb")); mp.write_text(json.dumps(value)); before=(existing.read_bytes(),existing_meta.read_bytes())
+            with self.fake.serve(FIXTURES/"mockup.png") as (url,calls):
+                result=cli(GENERATOR,"generate-assets","--project-root",root,"--model","gpt-image-2","--provider","right-code","--api-key","fake","--base-url",url)
+            self.assertEqual(result.returncode,0,result.stderr); self.assertEqual(len(calls),1); self.assertIn("hero-backdrop",calls[0]["prompt"])
+            self.assertEqual((existing.read_bytes(),existing_meta.read_bytes()),before); self.assertTrue((raw/"hero-backdrop.png").is_file())
 
-    def test_changed_mockup_checksum_marks_every_downstream_stage_stale(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            completed_through_frontend(root)
-            write_manifest(root, manifest("verification", [output("visual_report")]))
-            mockup = root / ".pixsembly/design/mockups/home/1.png"
-            mockup.parent.mkdir(parents=True)
-            shutil.copyfile(FIXTURES / "mockup.png", mockup)
-            before = self.contracts.sha256_file(mockup)
-            Image.new("RGB", (80, 60), "black").save(mockup)
-            self.assertNotEqual(self.contracts.sha256_file(mockup), before)
-            changed = self.contracts.invalidate_downstream(root, "design")
-            self.assertEqual(len(changed), 4)
-            for stage in ("assets", "ui-ir", "frontend", "verification"):
-                value = json.loads((root / ".pixsembly" / stage / "manifest.json").read_text())
-                self.assertEqual(value["status"], "stale")
-                self.assertEqual(value["revision"], 1)
+    def test_changed_mockup_checksum_detected_by_next_cli_marks_downstream_stale(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); mockup=root/".pixsembly/design/mockups/home/1.png"; mockup.parent.mkdir(parents=True); shutil.copyfile(FIXTURES/"mockup.png",mockup)
+            design=manifest("design",[artifact("ui_mockup","design/mockups/home/1.png",mockup)],gate=True); design["approval"]={"required":True,"status":"approved","approved_by":"user"}; write_manifest(root,design)
+            for stage in ("assets","ui-ir","frontend","verification"): write_manifest(root,manifest(stage,[]))
+            Image.new("RGB",(80,60),"black").save(mockup); next_action(root)
+            for stage in ("assets","ui-ir","frontend","verification"):
+                value=json.loads((root/".pixsembly"/stage/"manifest.json").read_text()); self.assertEqual((value["status"],value["revision"]),("stale",1))
 
-    def test_confirmed_user_mockup_enters_at_asset_planning(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            requirement = json.loads((FIXTURES / "requirement.json").read_text())
-            candidates = json.loads((FIXTURES / "candidates.json").read_text())
-            self.assertEqual(requirement["screens"][0]["id"], "home")
-            self.assertEqual(candidates["screen_id"], "home")
-            design = approved(manifest("design", [output("ui_mockup", "design/mockups/home/imported.png")], approval=True))
-            write_manifest(root, design)
-            self.assertEqual(self.state.next_action(root), {"action": "run_specialist", "skill": "planning-image-assets"})
+    def test_confirmed_existing_mockup_enters_asset_planning_but_missing_claim_is_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); path=root/".pixsembly/design/mockups/home/1.png"; path.parent.mkdir(parents=True); shutil.copyfile(FIXTURES/"mockup.png",path)
+            value=manifest("design",[artifact("ui_mockup","design/mockups/home/1.png",path,revision=1)],gate=True); value["revision"]=1; value["approval"]={"required":True,"status":"approved","approved_by":"user"}; write_manifest(root,value)
+            self.assertEqual(next_action(root)["skill"],"planning-image-assets")
+            path.unlink(); self.assertNotEqual(next_action(root).get("skill"),"planning-image-assets")
 
-    def test_prepared_asset_and_valid_ui_ir_enter_at_frontend_generation(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            ir = json.loads((FIXTURES / "ui-ir.json").read_text())
-            self.assertEqual(ir["screen"]["id"], "home")
-            write_manifest(root, approved(manifest("design", [output("ui_mockup")], approval=True)))
-            write_manifest(root, approved(manifest("assets", [output("prepared_asset")], approval=True)))
-            write_manifest(root, manifest("ui-ir", [output("ui_ir"), output("ui_ir_validation")]))
-            self.assertEqual(self.state.next_action(root), {"action": "run_specialist", "skill": "generating-frontend"})
+    def test_prepared_asset_plus_cli_validated_ui_ir_enters_frontend_but_missing_claim_is_rejected(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); prepared=root/".pixsembly/assets/prepared/home/hero.png"; prepared.parent.mkdir(parents=True); shutil.copyfile(FIXTURES/"mockup.png",prepared)
+            mockup=root/".pixsembly/design/mockups/home/1.png"; mockup.parent.mkdir(parents=True); shutil.copyfile(FIXTURES/"mockup.png",mockup)
+            ir=root/".pixsembly/ui-ir/screens/home.json"; ir.parent.mkdir(parents=True); shutil.copyfile(FIXTURES/"ui-ir.json",ir)
+            result=cli(VALIDATOR,"--project-root",root,"--ui-ir",ir,"--screen-id","home"); self.assertEqual(result.returncode,0,result.stderr)
+            report=root/".pixsembly/ui-ir/validation/home.json"
+            assets=manifest("assets",[artifact("prepared_asset","assets/prepared/home/hero.png",prepared)],gate=True); assets["approval"]={"required":True,"status":"approved","approved_by":"user"}; write_manifest(root,assets)
+            write_manifest(root,manifest("ui-ir",[artifact("ui_ir","ui-ir/screens/home.json",ir),artifact("ui_ir_validation","ui-ir/validation/home.json",report)]))
+            self.assertEqual(next_action(root)["skill"],"generating-frontend")
+            prepared.unlink(); self.assertNotEqual(next_action(root).get("skill"),"generating-frontend")
 
-    def test_visual_verification_passes_match_and_returns_shift_corrections(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            reference = FIXTURES / "mockup.png"
-            previous = Path.cwd()
-            os.chdir(root)
-            try:
-                matching = self.compare.compare(reference, reference, root / ".pixsembly/verification/runs/match")
-                shifted = self.compare.compare(reference, ROOT / "tests/fixtures/visual/shifted.png", root / ".pixsembly/verification/runs/shift")
-            finally:
-                os.chdir(previous)
-            self.assertEqual(matching["score"], 1.0)
-            self.assertEqual(matching["differences"], [])
-            corrections = json.loads(Path(shifted["artifacts"]["corrections"]).read_text())
-            self.assertLess(shifted["score"], 1.0)
-            self.assertTrue(corrections["styles"])
+    def test_verifier_cli_publishes_match_and_shift_corrections_and_routes_public_artifact(self):
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d); runs=root/".pixsembly/verification/runs"
+            match=cli(VERIFIER,FIXTURES/"mockup.png",FIXTURES/"mockup.png","--output-dir",runs/"match",cwd=root); self.assertEqual(match.returncode,0,match.stderr); self.assertEqual(json.loads(match.stdout)["score"],1.0)
+            shifted=cli(VERIFIER,FIXTURES/"mockup.png",ROOT/"tests/fixtures/visual/shifted.png","--output-dir",runs/"shift",cwd=root); self.assertEqual(shifted.returncode,0,shifted.stderr)
+            correction=runs/"shift/corrections.json"; self.assertTrue(json.loads(correction.read_text())["styles"])
+            # Real completed prerequisite artifacts are persisted before correction routing.
+            for stage,kinds in (("design",("design_prompt","ui_mockup")),("assets",("asset_plan","asset_prompt","raw_asset","prepared_asset")),("ui-ir",("ui_ir","ui_ir_validation")),("frontend",("frontend_source",))):
+                outs=[]
+                for kind in kinds:
+                    p=root/".pixsembly"/stage/f"{kind}.json"; p.parent.mkdir(parents=True,exist_ok=True); p.write_text("{}")
+                    outs.append(artifact(kind,f"{stage}/{kind}.json",p))
+                value=manifest(stage,outs)
+                if stage in {"design","assets"}: value["approval"]={"required":True,"status":"approved","approved_by":"user"}
+                write_manifest(root,value)
+            write_manifest(root,manifest("verification",[artifact("visual_corrections","verification/runs/shift/corrections.json",correction,schema_version="1.0")],status="failed"))
+            action=next_action(root); self.assertEqual(action["skill"],"generating-frontend"); self.assertEqual(action["correction_file"],".pixsembly/verification/runs/shift/corrections.json")
 
 
-if __name__ == "__main__":
-    unittest.main()
+if __name__ == "__main__": unittest.main()
