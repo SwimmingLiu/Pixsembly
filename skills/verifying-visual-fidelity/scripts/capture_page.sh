@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# -ne 3 ]]; then
+  echo "Usage: capture_page.sh URL WIDTHxHEIGHT OUTPUT.png" >&2
+  exit 2
+fi
+
+url=$1
+viewport=$2
+output=$3
+if [[ ! $viewport =~ ^([0-9]+)x([0-9]+)$ ]]; then
+  echo "Invalid viewport '$viewport'; expected WIDTHxHEIGHT (for example 1440x900)." >&2
+  exit 2
+fi
+width=${BASH_REMATCH[1]}
+height=${BASH_REMATCH[2]}
+
+if ! command -v npx >/dev/null 2>&1 || ! npx --no-install playwright --version >/dev/null 2>&1; then
+  echo "Missing browser dependency: install Playwright and Chromium (npm install -D playwright && npx playwright install chromium)." >&2
+  exit 3
+fi
+
+mkdir -p "$(dirname "$output")"
+npx --no-install playwright screenshot --browser chromium --viewport-size "$width,$height" "$url" "$output"
