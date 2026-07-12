@@ -33,3 +33,7 @@ Independent review identified fabricated upstream fixture shapes and nested-cont
 ## Concerns
 
 None known within Task 9 scope. Validation-stage visual correction and frontend generation remain intentionally out of scope.
+
+## Follow-up hardening
+
+The writer now requires completed, orchestrator-approved assets state with mode-matched provenance; enforces closed recursive IR shapes and reserved/executable-content rejection; validates normalized stable token, breakpoint, interaction, binding, and evidence semantics; applies source-backed true-layer policy to base and responsive layouts; and publishes through held `O_NOFOLLOW` directory descriptors with descriptor-relative temporary creation, no-clobber linking, rollback, and parent-swap resistance.

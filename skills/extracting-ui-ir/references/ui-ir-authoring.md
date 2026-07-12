@@ -17,9 +17,11 @@ The candidate is a JSON object with exactly these fields. The writer adds `schem
 
 ## Component tree
 
-Every node requires `id` and `type`. Add `children` for hierarchy, `text` or semantic content fields where visible content is known, `layout` for structural intent, and `responsive` for breakpoint-specific constraint changes.
+Every node requires `id` and `type` and may contain only `layer`, `layout`, `responsive`, `children`, `text`, and `asset_id`. All identities and token names are stable lowercase slugs. Layout and responsive-change objects are closed: mode, direction, columns, anchor, gap, and padding only.
 
-Use `layout.mode: "flow"`, `"grid"`, or `"flex"` for ordinary page structure. `layout.mode: "absolute"` is reserved for nodes whose `type` is `asset`, `decorative`, `layer`, or `overlay`, or a node explicitly marked `layer: true`. Absolute coordinates must express genuine stacking, never compensate for an unclear normal layout.
+Use `layout.mode: "flow"`, `"grid"`, or `"flex"` for ordinary page structure. `layout.mode: "absolute"` is reserved for nodes whose `type` is `asset`, `decorative`, `layer`, or `overlay`, or a node explicitly marked with boolean `layer: true` and backed by a prepared asset binding/source reference. Responsive changes obey the same rule. Absolute coordinates must express genuine stacking, never compensate for an unclear normal layout.
+
+Breakpoints are ordered, non-overlapping pixel ranges within the confirmed viewport. Interactions contain exactly `id`, `event`, `action`, and an existing component `target_id`. Token groups are exactly colors, spacing, typography, and radii; values use normalized hex colors, nonnegative numbers, or exact family/size/weight typography records.
 
 ## Asset evidence
 

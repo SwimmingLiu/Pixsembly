@@ -117,7 +117,7 @@ def write_upstream(root: Path, *, asset_id: str = "hero-orb") -> tuple[Path, Pat
         "assets": [{"id": asset_id, "status": "confirmed"}]}],
     }), encoding="utf-8")
     assets_manifest.write_text(json.dumps({
-        "schema_version": "1.0", "stage": "assets", "status": "awaiting_approval", "mode": "interactive",
+        "schema_version": "1.0", "stage": "assets", "status": "completed", "mode": "interactive",
         "revision": 4, "inputs": [], "outputs": [{"kind": "prepared_asset", "status": "completed",
         "state": "post_processed", "screen_id": "home", "asset_id": asset_id,
         "path": f"assets/prepared/home/{asset_id}.png", "checksum": "sha256:" + "b" * 64,
@@ -182,8 +182,8 @@ class UiIrWriterTests(unittest.TestCase):
     def test_rejects_framework_code_and_validation_stage_corrections(self):
         module = load_module()
         for field, value, pattern in [
-            ("framework_code", "<main />", "unsupported candidate fields"),
-            ("validation_corrections", [], "unsupported candidate fields"),
+            ("framework_code", "<main />", "reserved field"),
+            ("validation_corrections", [], "reserved field"),
         ]:
             with self.subTest(field=field), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -209,7 +209,7 @@ class UiIrWriterTests(unittest.TestCase):
         module = load_module()
         mutations = [
             (lambda value: value.update(viewport={"width": 1440}), "viewport must contain"),
-            (lambda value: value.update(design_tokens={"colors": {}}), "design tokens missing"),
+            (lambda value: value.update(design_tokens={"colors": {}}), "design tokens must contain exactly"),
             (lambda value: value.update(breakpoints=[]), "breakpoints must be non-empty"),
             (lambda value: value["component_tree"]["children"][0]["responsive"][0].update(breakpoint="tablet"),
              "unknown responsive breakpoint"),
@@ -225,6 +225,94 @@ class UiIrWriterTests(unittest.TestCase):
                 source.write_text(json.dumps(value), encoding="utf-8")
                 with self.assertRaisesRegex(module.UiIrError, pattern):
                     module.write_ui_ir(root, source, design, plan, assets, "home")
+
+    def test_requires_completed_mode_matched_assets_approval(self):
+        module = load_module()
+        mutations = [
+            (lambda manifest: manifest.update(status="awaiting_approval"), "approved version"),
+            (lambda manifest: manifest["approval"].update(required=False), "approval tuple"),
+            (lambda manifest: manifest.update(mode="automatic") or manifest["approval"].update(approved_by="owner"), "mode-matched"),
+            (lambda manifest: manifest["approval"].update(approved_by="automation"), "mode-matched"),
+        ]
+        for mutate, pattern in mutations:
+            with self.subTest(pattern=pattern), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                design, plan, assets, source = write_upstream(root)
+                value = json.loads(assets.read_text(encoding="utf-8"))
+                mutate(value)
+                assets.write_text(json.dumps(value), encoding="utf-8")
+                with self.assertRaisesRegex(module.UiIrError, pattern):
+                    module.write_ui_ir(root, source, design, plan, assets, "home")
+
+    def test_rejects_recursive_extra_reserved_and_executable_content(self):
+        module = load_module()
+        mutations = [
+            (lambda value: value["component_tree"].update(className="hero"), "unsupported component fields"),
+            (lambda value: value["component_tree"]["children"][0].update(validation_fix="move"), "reserved field"),
+            (lambda value: value["component_tree"]["children"][0].update(text="export default function App() {}"), "executable content"),
+            (lambda value: value["asset_bindings"][0].update(style={"position": "absolute"}), "unsupported asset binding fields"),
+            (lambda value: value["source_references"][0].update(note="extra"), "unsupported source reference fields"),
+        ]
+        for mutate, pattern in mutations:
+            with self.subTest(pattern=pattern), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                design, plan, assets, source = write_upstream(root)
+                value = candidate(); mutate(value); source.write_text(json.dumps(value), encoding="utf-8")
+                with self.assertRaisesRegex(module.UiIrError, pattern):
+                    module.write_ui_ir(root, source, design, plan, assets, "home")
+
+    def test_enforces_layer_boolean_evidence_and_responsive_absolute_policy(self):
+        module = load_module()
+        mutations = [
+            (lambda value: value["component_tree"]["children"][0].update(layer="yes"), "layer must be a boolean"),
+            (lambda value: value["component_tree"]["children"][0].update(layer=True), "layer true requires bound source evidence"),
+            (lambda value: value["component_tree"]["children"][1]["responsive"][0]["changes"].update(mode="absolute", anchor="page"), "absolute layout requires a layered component"),
+        ]
+        for mutate, pattern in mutations:
+            with self.subTest(pattern=pattern), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                design, plan, assets, source = write_upstream(root)
+                value = candidate(); mutate(value); source.write_text(json.dumps(value), encoding="utf-8")
+                with self.assertRaisesRegex(module.UiIrError, pattern):
+                    module.write_ui_ir(root, source, design, plan, assets, "home")
+
+    def test_rejects_invalid_ids_tokens_interactions_and_breakpoint_ranges(self):
+        module = load_module()
+        mutations = [
+            (lambda value: value["project"].update(id="Bad ID"), "project id must be"),
+            (lambda value: value["design_tokens"]["colors"].update(**{"Bad Token": "red"}), "token id must be"),
+            (lambda value: value["design_tokens"]["spacing"].update(section="96px"), "spacing token"),
+            (lambda value: value["breakpoints"][1].update(min_width=700), "breakpoints overlap"),
+            (lambda value: value.update(interactions=[{"id": "open", "event": "click", "action": "open", "target_id": "missing"}]), "unknown interaction target"),
+            (lambda value: value.update(interactions=[{"id": "open", "event": "eval", "action": "open", "target_id": "hero"}]), "unsupported interaction event"),
+        ]
+        for mutate, pattern in mutations:
+            with self.subTest(pattern=pattern), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                design, plan, assets, source = write_upstream(root)
+                value = candidate(); mutate(value); source.write_text(json.dumps(value), encoding="utf-8")
+                with self.assertRaisesRegex(module.UiIrError, pattern):
+                    module.write_ui_ir(root, source, design, plan, assets, "home")
+
+    def test_parent_swap_after_directory_open_cannot_publish_outside(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as outside_directory:
+            root = Path(directory); outside = Path(outside_directory)
+            design, plan, assets, source = write_upstream(root)
+            original_link = module.os.link
+            swapped = root / ".pixsembly/ui-ir/screens-held"
+
+            def swap_then_link(src, dst, **kwargs):
+                screens = root / ".pixsembly/ui-ir/screens"
+                screens.rename(swapped)
+                screens.symlink_to(outside, target_is_directory=True)
+                return original_link(src, dst, **kwargs)
+
+            with mock.patch.object(module.os, "link", side_effect=swap_then_link):
+                module.write_ui_ir(root, source, design, plan, assets, "home")
+            self.assertEqual(list(outside.iterdir()), [])
+            self.assertTrue((swapped / "home.json").is_file())
+            self.assertEqual(list(swapped.glob(".*.tmp")), [])
 
     def test_destination_is_immutable_and_candidate_path_is_confined(self):
         module = load_module()
@@ -254,6 +342,28 @@ class UiIrWriterTests(unittest.TestCase):
             self.assertFalse((output_dir / "home.json").exists())
             self.assertEqual(list(output_dir.glob(".*.tmp")), [])
 
+    def test_post_link_sync_failure_rolls_back_published_output(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            design, plan, assets, source = write_upstream(root)
+            calls = 0
+            original_fsync = os.fsync
+
+            def fail_directory_sync(fd):
+                nonlocal calls
+                calls += 1
+                if calls == 2:
+                    raise OSError("directory sync failed")
+                return original_fsync(fd)
+
+            with mock.patch.object(module.os, "fsync", side_effect=fail_directory_sync):
+                with self.assertRaisesRegex(OSError, "directory sync failed"):
+                    module.write_ui_ir(root, source, design, plan, assets, "home")
+            output_dir = root / ".pixsembly/ui-ir/screens"
+            self.assertFalse((output_dir / "home.json").exists())
+            self.assertEqual(list(output_dir.glob(".*.tmp")), [])
+
     def test_publish_race_and_output_symlink_cannot_overwrite_or_escape(self):
         module = load_module()
         with tempfile.TemporaryDirectory() as directory:
@@ -262,9 +372,12 @@ class UiIrWriterTests(unittest.TestCase):
             destination = root / ".pixsembly/ui-ir/screens/home.json"
             original_link = os.link
 
-            def create_racer(source_path, destination_path):
-                Path(destination_path).write_text("owner", encoding="utf-8")
-                return original_link(source_path, destination_path)
+            def create_racer(source_path, destination_path, **kwargs):
+                racer_fd = os.open(destination_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600,
+                                   dir_fd=kwargs["dst_dir_fd"])
+                os.write(racer_fd, b"owner")
+                os.close(racer_fd)
+                return original_link(source_path, destination_path, **kwargs)
 
             with mock.patch.object(module.os, "link", side_effect=create_racer):
                 with self.assertRaises(FileExistsError):
