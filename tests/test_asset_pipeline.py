@@ -715,7 +715,7 @@ class AssetGenerationTests(unittest.TestCase):
         value=json.loads(manifest_path.read_text()); contract=next(r for r in value["outputs"] if r.get("kind")=="background_contract" and r.get("asset_id")==asset_id)
         failure=next((r for r in value["outputs"] if r.get("kind")=="raw_generation_failure" and r.get("asset_id")==asset_id),None)
         if failure is None:
-            failure_path=manifest_path.parent/"raw-failures/dashboard"/f"{asset_id}.a{prior}.json"; failure_path.parent.mkdir(parents=True,exist_ok=True); failure_path.write_text(json.dumps({"schema_version":"1.0","screen_id":"dashboard","asset_id":asset_id,"contract_path":contract["path"],"contract_checksum":contract["checksum"],"contract_revision":1,"candidate":"#ff00ff","raw_attempt_count":prior,"failure_code":"provider_failed","raw_checksum":None,"details":"details redacted"}))
+            failure_path=manifest_path.parent/"raw-failures/dashboard"/f"{asset_id}.a{prior}.json"; failure_path.parent.mkdir(parents=True,exist_ok=True); failure_path.write_text(json.dumps({"schema_version":"1.0","screen_id":"dashboard","asset_id":asset_id,"contract_path":contract["path"],"contract_checksum":contract["checksum"],"contract_revision":1,"candidate":"#ff00ff","raw_attempt_count":prior,"failure_code":"provider_exhausted","raw_checksum":None,"details":"details redacted"}))
             failure={"kind":"raw_generation_failure","status":"completed","screen_id":"dashboard","asset_id":asset_id,"path":f"assets/raw-failures/dashboard/{asset_id}.a{prior}.json","checksum":self.generator.checksum(failure_path)}; value["outputs"].append(failure)
         root=manifest_path.parent; old=json.loads((root/"background-contracts/dashboard"/f"{asset_id}.r1.json").read_text()); prompt=root/"prompts/dashboard"/f"{asset_id}.r2.md"; prompt.write_text(f"Render {asset_id} on cyan.\n")
         new=json.loads(json.dumps(old)); new.update(revision=2,selected_color="#00ffff",prompt_path=f"assets/prompts/dashboard/{asset_id}.r2.md",prompt_checksum=self.generator.checksum(prompt))
@@ -736,6 +736,57 @@ class AssetGenerationTests(unittest.TestCase):
             root=Path(tmp); manifest=self.write_workspace(root); value=json.loads(manifest.read_text()); value["outputs"].append({"kind":"asset_raw","status":"pending","state":"generating","screen_id":"dashboard","asset_id":"glass-orb","path":"assets/raw/dashboard/glass-orb.png","attempts":1}); manifest.write_text(json.dumps(value))
             with mock.patch.object(self.generator,"generate_raw") as call: self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),1)
             call.assert_not_called()
+
+    def test_retry_requires_exactly_one_matching_completed_failure_output(self):
+        for mutation in ("absent","duplicate","conflict","not_completed"):
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp); manifest=self.write_workspace(root); value=json.loads(manifest.read_text()); value["outputs"].append({"kind":"asset_raw","status":"pending","state":"generating","screen_id":"dashboard","asset_id":"glass-orb","path":"assets/raw/dashboard/glass-orb.png","attempts":1}); manifest.write_text(json.dumps(value)); self.authorize_retry(manifest)
+                value=json.loads(manifest.read_text()); failures=[r for r in value["outputs"] if r.get("kind")=="raw_generation_failure"]
+                if mutation=="absent": value["outputs"].remove(failures[0])
+                elif mutation=="duplicate": value["outputs"].append(dict(failures[0]))
+                elif mutation=="conflict": other=dict(failures[0]); other["checksum"]="sha256:"+"0"*64; value["outputs"].append(other)
+                else: failures[0]["status"]="pending"
+                manifest.write_text(json.dumps(value))
+                with mock.patch.object(self.generator,"generate_raw") as call: self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),1)
+                call.assert_not_called()
+
+    def test_retry_failure_artifact_validator_is_closed_and_typed(self):
+        mutations={"attempt_bool":("raw_attempt_count",True),"attempt_zero":("raw_attempt_count",0),"bad_raw_checksum":("raw_checksum","sha256:ABC"),"bad_code":("failure_code","provider_failed"),"bad_path":("contract_path","assets/background-contracts/dashboard/other.r1.json"),"bad_revision":("contract_revision",True),"bad_candidate":("candidate","#00ffff")}
+        for name,(field,replacement) in mutations.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp); manifest=self.write_workspace(root); value=json.loads(manifest.read_text()); value["outputs"].append({"kind":"asset_raw","status":"pending","state":"generating","screen_id":"dashboard","asset_id":"glass-orb","path":"assets/raw/dashboard/glass-orb.png","attempts":1}); manifest.write_text(json.dumps(value)); self.authorize_retry(manifest)
+                value=json.loads(manifest.read_text()); record=next(r for r in value["outputs"] if r.get("kind")=="raw_generation_failure"); path=root/".pixsembly"/record["path"]; failure=json.loads(path.read_text()); failure[field]=replacement; path.write_text(json.dumps(failure)); record["checksum"]=self.generator.checksum(path); manifest.write_text(json.dumps(value))
+                with mock.patch.object(self.generator,"generate_raw") as call: self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root)]),1)
+                call.assert_not_called()
+
+    def test_failure_publication_rolls_back_only_its_created_inode(self):
+        for fault in ("write","fsync"):
+            with self.subTest(fault=fault), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp); manifest_path=self.write_workspace(root); manifest=json.loads(manifest_path.read_text()); contract_record=next(r for r in manifest["outputs"] if r.get("kind")=="background_contract" and r.get("asset_id")=="glass-orb"); contract_path=root/".pixsembly"/contract_record["path"]
+                job={"root":root,"screen_id":"dashboard","asset_id":"glass-orb","attempts":1,"failure_code":"provider_exhausted","contract_path":contract_path,"contract_checksum":contract_record["checksum"],"contract":json.loads(contract_path.read_text())}; assets_fd=self.generator.open_assets_fd(root)
+                target=root/".pixsembly/assets/raw-failures/dashboard/glass-orb.a1.json"
+                try:
+                    patcher=mock.patch.object(self.generator,"write_all",side_effect=OSError("fault")) if fault=="write" else mock.patch.object(self.generator.os,"fsync",side_effect=OSError("fault"))
+                    with patcher, self.assertRaises(OSError): self.generator.publish_failure(assets_fd,manifest,job)
+                    self.assertFalse(target.exists()); self.generator.publish_failure(assets_fd,manifest,job); self.assertTrue(target.exists())
+                finally: os.close(assets_fd)
+
+    def test_failure_publication_does_not_unlink_racing_victim(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root=Path(tmp); manifest_path=self.write_workspace(root); manifest=json.loads(manifest_path.read_text()); record=next(r for r in manifest["outputs"] if r.get("kind")=="background_contract" and r.get("asset_id")=="glass-orb"); contract_path=root/".pixsembly"/record["path"]; job={"root":root,"screen_id":"dashboard","asset_id":"glass-orb","attempts":1,"failure_code":"provider_exhausted","contract_path":contract_path,"contract_checksum":record["checksum"],"contract":json.loads(contract_path.read_text())}; assets_fd=self.generator.open_assets_fd(root); target=root/".pixsembly/assets/raw-failures/dashboard/glass-orb.a1.json"
+            def race(fd,content): target.unlink(); target.write_bytes(b"victim"); raise OSError("fault")
+            try:
+                with mock.patch.object(self.generator,"write_all",side_effect=race), self.assertRaises(OSError): self.generator.publish_failure(assets_fd,manifest,job)
+                self.assertEqual(target.read_bytes(),b"victim")
+            finally: os.close(assets_fd)
+
+    def test_generation_lock_rejects_non_regular_entries(self):
+        for kind in ("fifo","directory"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp:
+                root=Path(tmp); self.write_workspace(root); lock=root/".pixsembly/assets/.generation.lock"
+                os.mkfifo(lock) if kind=="fifo" else lock.mkdir()
+                with mock.patch.object(self.generator,"generate_raw") as call: self.assertEqual(self.generator.cli_main(["generate-assets","--project-root",str(root),"--dry-run"]),1)
+                call.assert_not_called()
 
     def test_generation_lock_serializes_concurrent_runs_to_one_provider_call(self):
         with tempfile.TemporaryDirectory() as tmp:

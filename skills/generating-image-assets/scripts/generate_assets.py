@@ -39,6 +39,8 @@ _BACKGROUND_VALIDATION = _local_module("pixsembly_asset_background_validation", 
 
 SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 SHA = re.compile(r"^sha256:[0-9a-f]{64}$")
+FAILURE_CODES = {"provider_exhausted", "background_not_uniform", "key_color_absent", "subject_color_conflict", "ambiguous_boundary"}
+FAILURE_KEYS = {"schema_version","screen_id","asset_id","contract_path","contract_checksum","contract_revision","candidate","raw_attempt_count","failure_code","raw_checksum","details"}
 _ASSETS_FD: contextvars.ContextVar[int | None] = contextvars.ContextVar("generation_assets_fd", default=None)
 
 
@@ -122,7 +124,15 @@ def publish_failure(assets_fd: int, manifest: dict[str, Any], job: dict[str, Any
         relative=f"assets/raw-failures/{job['screen_id']}/{name}"
         value={"schema_version":"1.0","screen_id":job["screen_id"],"asset_id":job["asset_id"],"contract_path":job["contract_path"].relative_to(job["root"] / ".pixsembly").as_posix(),"contract_checksum":job["contract_checksum"],"contract_revision":job["contract"]["revision"],"candidate":job["contract"]["selected_color"],"raw_attempt_count":attempt,"failure_code":job.get("failure_code","provider_exhausted"),"raw_checksum":job.get("raw_checksum"),"details":"details redacted"}
         content=(json.dumps(value,sort_keys=True,separators=(",",":"))+"\n").encode(); fd=os.open(name,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o400,dir_fd=current)
-        try: write_all(fd,content); os.fsync(fd)
+        created=os.fstat(fd)
+        try:
+            write_all(fd,content); os.fsync(fd)
+        except Exception:
+            try:
+                visible=os.stat(name,dir_fd=current,follow_symlinks=False)
+                if (visible.st_dev,visible.st_ino)==(created.st_dev,created.st_ino): os.unlink(name,dir_fd=current)
+            except FileNotFoundError: pass
+            raise
         finally: os.close(fd)
         manifest["outputs"].append({"kind":"raw_generation_failure","status":"completed","screen_id":job["screen_id"],"asset_id":job["asset_id"],"path":relative,"checksum":checksum_bytes(content)})
     finally: os.close(current)
@@ -133,6 +143,22 @@ def read_object_bytes(content: bytes, name: str) -> dict[str, Any]:
     except (UnicodeDecodeError, json.JSONDecodeError) as exc: raise GenerationError(f"unable to read required JSON: {name}") from exc
     if not isinstance(value, dict): raise GenerationError(f"expected JSON object: {name}")
     return value
+
+
+def validate_failure_artifact(failure: dict[str, Any], job: dict[str, Any], record: dict[str, Any]) -> None:
+    failed_contract_path=job["contract_path"].relative_to(job["root"] / ".pixsembly").as_posix()
+    raw_checksum=failure.get("raw_checksum")
+    attempt=failure.get("raw_attempt_count"); revision=failure.get("contract_revision")
+    if (set(failure)!=FAILURE_KEYS or failure.get("schema_version")!="1.0"
+            or failure.get("screen_id")!=job["screen_id"] or failure.get("asset_id")!=job["asset_id"]
+            or failure.get("contract_path")!=failed_contract_path or failure.get("contract_checksum")!=job["contract_checksum"]
+            or not isinstance(revision,int) or isinstance(revision,bool) or revision < 1 or revision!=job["contract"]["revision"]
+            or failure.get("candidate")!=job["contract"]["selected_color"]
+            or not isinstance(attempt,int) or isinstance(attempt,bool) or attempt < 1 or attempt!=record["prior_attempt_count"]
+            or failure.get("failure_code") not in FAILURE_CODES
+            or (raw_checksum is not None and (not isinstance(raw_checksum,str) or not SHA.fullmatch(raw_checksum)))
+            or failure.get("details")!="details redacted"):
+        raise GenerationError(f"{job['asset_id']}: failure artifact binding mismatch")
 
 
 def read_object(path: Path) -> dict[str, Any]:
@@ -186,12 +212,12 @@ def retry_state(manifest: dict[str, Any], job: dict[str, Any]) -> tuple[int, dic
     record = records[0]
     try: _PLAN_CONTRACT.validate_retry_authorization(record,screen_id=job["screen_id"],asset_id=job["asset_id"],mode=manifest["mode"],prior_attempt_count=prior,contract_checksum=job["contract_checksum"],contract_revision=job["contract"]["revision"],selected_color=job["contract"]["selected_color"])
     except _PLAN_CONTRACT.AssetPromptError as exc: raise GenerationError(f"{job['asset_id']}: {exc}") from None
+    evidence=[item for item in manifest["outputs"] if isinstance(item,dict) and item.get("kind")=="raw_generation_failure" and item.get("screen_id")==job["screen_id"] and item.get("asset_id")==job["asset_id"] and (item.get("path")==record["failure_path"] or item.get("checksum")==record["failure_checksum"])]
+    if len(evidence)!=1 or evidence[0].get("status")!="completed" or evidence[0].get("path")!=record["failure_path"] or evidence[0].get("checksum")!=record["failure_checksum"]:
+        raise GenerationError(f"{job['asset_id']}: retry failure evidence mismatch")
     failure_bytes=nofollow_read(job["root"],".pixsembly/"+record["failure_path"])
     if checksum_bytes(failure_bytes) != record["failure_checksum"]: raise GenerationError(f"{job['asset_id']}: failure artifact checksum mismatch")
-    failure=read_object_bytes(failure_bytes,"raw generation failure"); failure_keys={"schema_version","screen_id","asset_id","contract_path","contract_checksum","contract_revision","candidate","raw_attempt_count","failure_code","raw_checksum","details"}
-    failed_contract_path=job["contract_path"].relative_to(job["root"] / ".pixsembly").as_posix()
-    raw_failure_checksum=failure.get("raw_checksum")
-    if (set(failure)!=failure_keys or failure.get("schema_version")!="1.0" or failure.get("screen_id")!=job["screen_id"] or failure.get("asset_id")!=job["asset_id"] or failure.get("contract_path")!=failed_contract_path or failure.get("contract_checksum")!=job["contract_checksum"] or failure.get("contract_revision")!=job["contract"]["revision"] or failure.get("candidate")!=job["contract"]["selected_color"] or failure.get("raw_attempt_count")!=record["prior_attempt_count"] or not isinstance(failure.get("failure_code"),str) or not failure["failure_code"] or (raw_failure_checksum is not None and (not isinstance(raw_failure_checksum,str) or not raw_failure_checksum.startswith("sha256:") or len(raw_failure_checksum)!=71)) or failure.get("details")!="details redacted"): raise GenerationError(f"{job['asset_id']}: failure artifact binding mismatch")
+    failure=read_object_bytes(failure_bytes,"raw generation failure"); validate_failure_artifact(failure,job,record)
     immutable_auth=dict(record); immutable_auth["consumed_count"]=0
     authorization_checksum="sha256:"+hashlib.sha256(json.dumps(immutable_auth,sort_keys=True,separators=(",",":")).encode()).hexdigest()
     if record["consumed_count"] and not any(item.get("retry_authorization_checksum")==authorization_checksum and item.get("attempts")==prior for item in raw):
@@ -510,6 +536,7 @@ def run(args: argparse.Namespace) -> int:
     lock_fd=None
     try:
         lock_fd=os.open(".generation.lock",os.O_RDWR|os.O_CREAT|getattr(os,"O_NOFOLLOW",0),0o600,dir_fd=assets_fd)
+        if not stat.S_ISREG(os.fstat(lock_fd).st_mode): raise GenerationError("generation lock is not regular")
         fcntl.flock(lock_fd,fcntl.LOCK_EX)
         return _run_open(args,root,assets_fd)
     finally:

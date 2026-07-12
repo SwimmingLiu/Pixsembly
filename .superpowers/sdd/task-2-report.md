@@ -186,3 +186,28 @@ rtk python3 -m unittest tests.test_asset_pipeline tests.test_image_providers tes
 Ran 142 tests in 4.091s
 OK
 ```
+
+## Fifth review remediation (2026-07-13)
+
+RED evidence showed four absent/duplicate/conflicting/non-completed failure-output cases still reached the provider, while injected failure-artifact write and fsync faults left an immutable partial file that blocked later publication.
+
+GREEN focused evidence:
+
+```text
+rtk python3 -m unittest tests.test_asset_pipeline.AssetGenerationTests.test_retry_requires_exactly_one_matching_completed_failure_output tests.test_asset_pipeline.AssetGenerationTests.test_retry_failure_artifact_validator_is_closed_and_typed tests.test_asset_pipeline.AssetGenerationTests.test_failure_publication_rolls_back_only_its_created_inode tests.test_asset_pipeline.AssetGenerationTests.test_failure_publication_does_not_unlink_racing_victim tests.test_asset_pipeline.AssetGenerationTests.test_generation_lock_rejects_non_regular_entries -v
+Ran 5 tests in 0.124s
+OK
+```
+
+- Retry authority now requires exactly one completed manifest failure output matching both its immutable path and checksum. Missing, duplicate, path/checksum conflict, and non-completed evidence stop before provider work; fully distinct later attempt history remains valid for split budgets.
+- The failure artifact validator is closed and typed: positive non-boolean attempt/revision integers, full lowercase SHA-256 values, exact producer failure-code enum, redacted details, and exact screen, asset, contract path/checksum/revision, candidate, and attempt bindings.
+- Failure publication records the created inode identity. Write/fsync faults unlink only if the visible fd-relative name is still that inode, allowing a clean retry while preserving a racing replacement victim.
+- The fd-relative `O_NOFOLLOW` generation lock is verified as a regular file with `fstat` before `flock`.
+
+Final covering evidence:
+
+```text
+rtk python3 -m unittest tests.test_asset_pipeline tests.test_image_providers tests.test_end_to_end tests.test_contracts tests.test_skill_layout
+Ran 147 tests in 5.176s
+OK
+```
