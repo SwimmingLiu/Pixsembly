@@ -7,16 +7,17 @@ description: Use when approved Pixsembly raw image assets need deterministic tra
 
 ## Overview
 
-Prepare raw PNGs only according to each approved `background_strategy`. The core
-rule is explicit strategy over visual guessing: white subject details are not a
-signal to remove white.
+Prepare raw PNGs only from the approved, revisioned background contract and its
+passed raw-output validation. The core rule is boundary evidence over visual
+guessing: matching subject colors and white details are not removal signals.
 
 ## Required workflow
 
 1. Confirm `.pixsembly/assets/manifest.json` has the persisted approval tuple and
-   each confirmed plan asset has one explicit strategy. The processor validates
-   the complete public Task 5/6 plan and manifest shapes locally; it does not
-   import a sibling skill contract.
+   one immutable background contract record for each key-color asset. The raw
+   metadata validation must be `passed` and bind the current raw checksum,
+   contract checksum, contract revision, screen, and asset. Missing, failed, or
+   stale evidence stops the complete batch before publication.
 2. Preview the complete batch with `prepare-assets --dry-run`.
 3. Run `prepare-assets`. The command validates every raw checksum, strategy,
    destination, and conflict before processing. Raw files are opened without
@@ -39,7 +40,7 @@ python3 skills/preparing-transparent-assets/scripts/prepare_image_asset.py \
 
 | Mode | Required intent | Processing |
 |---|---|---|
-| `key_color` | Exact fields: intent, mode, color, threshold, feather, despill, contraction, padding | Distance key, feather, alpha contraction, then despill every resulting semi-transparent edge, trim/pad |
+| `key_color` | Approved revisioned background contract plus passed raw validation | Flood from qualifying four-edge pixels, feather only the reached boundary-connected band, preserve isolated matching subject pixels, contract, despill, trim/pad |
 | `white_to_alpha` | Exact fields: intent, mode, threshold, feather, contraction, padding | Remove only edge-connected near-white background, then contract/trim/pad |
 | `opaque` | `needs_transparency: false` | Byte-for-byte PNG pass-through; never add alpha |
 
@@ -55,6 +56,8 @@ padding, or other transparency options are contradictory and rejected.
 - Never globally delete white pixels; internal highlights and white subject
   details must remain opaque.
 - Never tune thresholds by eye during the run or overwrite raw/prepared files.
+- Never remove all matching key-color pixels globally. Internal isolated colors
+  survive; a hole is removed only when connected to the outer background.
 - Never accept a matching checksum as permission to follow a raw-file symlink or
   read from another `.pixsembly` subtree.
 - Do not invoke image providers or import sibling skills from this stage.

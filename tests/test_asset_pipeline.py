@@ -1470,6 +1470,8 @@ class TransparentPreparationTests(unittest.TestCase):
         refs_root.mkdir(parents=True)
         plan_assets = []
         outputs = []
+        contracts_root = assets_root / "background-contracts/dashboard"
+        contracts_root.mkdir(parents=True)
         for asset_id, mode in jobs:
             fixture = ASSET_FIXTURES / {
                 "key_color": "key-color.png",
@@ -1483,6 +1485,24 @@ class TransparentPreparationTests(unittest.TestCase):
                 strategy = {"needs_transparency": True, "mode": mode, "color": "#00ff00",
                             "threshold": 24, "feather": 96, "despill": True,
                             "edge_contract": 0, "padding": 1}
+                contract = {"schema_version": "1.0", "revision": 1, "screen_id": "dashboard",
+                            "asset_id": asset_id, "mode": "key_color", "selected_color": "#00ff00",
+                            "threshold_delta_e": 18.0, "feather_delta_e": 8.0,
+                            "edge_contract": 0, "padding": 1, "despill": True}
+                contract_path = contracts_root / f"{asset_id}.r1.json"
+                contract_path.write_text(json.dumps(contract), encoding="utf-8")
+                contract_checksum = "sha256:" + __import__("hashlib").sha256(contract_path.read_bytes()).hexdigest()
+                contract_rel = f"assets/background-contracts/dashboard/{asset_id}.r1.json"
+                outputs.append({"kind": "background_contract", "status": "completed",
+                                "screen_id": "dashboard", "asset_id": asset_id, "revision": 1,
+                                "path": contract_rel, "checksum": contract_checksum})
+                raw.with_suffix(".png.json").write_text(json.dumps({
+                    "schema_version": "1.0", "state": "generated_raw", "screen_id": "dashboard",
+                    "asset_id": asset_id, "background_contract_path": contract_rel,
+                    "background_contract_checksum": contract_checksum, "output_checksum": raw_checksum,
+                    "background_validation": {"status": "passed", "failure_code": None,
+                        "raw_checksum": raw_checksum, "contract_checksum": contract_checksum,
+                        "measurements": {}}}), encoding="utf-8")
             elif mode == "white_to_alpha":
                 strategy = {"needs_transparency": True, "mode": mode,
                             "threshold": 248, "feather": 8, "edge_contract": 0, "padding": 1}
@@ -1522,6 +1542,66 @@ class TransparentPreparationTests(unittest.TestCase):
         self.assertEqual(list((root / ".pixsembly/assets").glob(".prepared-assets-txn-*")), [])
         prepared = root / ".pixsembly/assets/prepared"
         self.assertEqual(list(prepared.rglob("*.png")) if prepared.exists() else [], [])
+
+    def test_connected_key_color_removes_only_boundary_reachable_pixels(self):
+        image = Image.open(ASSET_FIXTURES / "key-color-internal-subject.png")
+        strategy = {"selected_color": "#00ff00", "threshold_delta_e": 18.0,
+                    "feather_delta_e": 8.0}
+
+        output = self.preparer.connected_key_color_to_alpha(image, strategy)
+
+        self.assertEqual(output.getpixel((0, 0))[3], 0)
+        self.assertEqual(output.getpixel((4, 4)), (0, 255, 0, 255))
+        self.assertEqual(output.getpixel((3, 3)), (255, 255, 255, 255))
+
+    def test_connected_key_color_removes_hole_connected_to_outer_background(self):
+        image = Image.open(ASSET_FIXTURES / "key-color-hole.png")
+        strategy = {"selected_color": "#00ff00", "threshold_delta_e": 18.0,
+                    "feather_delta_e": 8.0}
+
+        output = self.preparer.connected_key_color_to_alpha(image, strategy)
+
+        self.assertEqual(output.getpixel((4, 4))[3], 0)
+        self.assertEqual(output.getpixel((3, 4))[3], 255)
+
+    def test_connected_key_color_feathers_only_reached_boundary_band(self):
+        image = Image.new("RGB", (7, 5), (30, 40, 80))
+        for y in range(5):
+            image.putpixel((0, y), (0, 255, 0))
+            image.putpixel((1, y), (20, 235, 20))
+        image.putpixel((4, 2), (20, 235, 20))
+        strategy = {"selected_color": "#00ff00", "threshold_delta_e": 8.0,
+                    "feather_delta_e": 20.0}
+
+        output = self.preparer.connected_key_color_to_alpha(image, strategy)
+
+        self.assertEqual(output.getpixel((0, 2))[3], 0)
+        self.assertGreater(output.getpixel((1, 2))[3], 0)
+        self.assertLess(output.getpixel((1, 2))[3], 255)
+        self.assertEqual(output.getpixel((4, 2))[3], 255)
+
+    def test_invalid_or_stale_raw_validation_publishes_nothing(self):
+        for mutation in ("failed", "raw_checksum", "contract_checksum", "revision"):
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                manifest_path = self.write_workspace(root, [("glass-orb", "key_color")])
+                metadata_path = root / ".pixsembly/assets/raw/dashboard/glass-orb.png.json"
+                metadata = json.loads(metadata_path.read_text())
+                if mutation == "failed":
+                    metadata["background_validation"]["status"] = "failed"
+                elif mutation == "raw_checksum":
+                    metadata["background_validation"]["raw_checksum"] = "sha256:" + "b" * 64
+                elif mutation == "contract_checksum":
+                    metadata["background_validation"]["contract_checksum"] = "sha256:" + "c" * 64
+                else:
+                    manifest = json.loads(manifest_path.read_text())
+                    next(record for record in manifest["outputs"] if record.get("kind") == "background_contract")["revision"] = 2
+                    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+                metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+                before = manifest_path.read_bytes()
+
+                self.assertEqual(self.preparer.cli_main(["prepare-assets", "--project-root", str(root)]), 1)
+                self.assert_no_preparation_residue(root, manifest_path, before)
 
     def test_task5_plan_acceptance_parity_and_task8_extension(self):
         mutations = [
@@ -1926,6 +2006,12 @@ class TransparentPreparationTests(unittest.TestCase):
             self.assertNotIn(forbidden, text)
         help_text = self.preparer.build_parser().format_help()
         self.assertIn("prepare-assets", help_text)
+
+    def test_preparation_skill_requires_revision_bound_validation_and_boundary_removal(self):
+        text = (ROOT / "skills/preparing-transparent-assets/SKILL.md").read_text(encoding="utf-8").lower()
+        for phrase in ("background contract", "raw checksum", "boundary-connected",
+                       "isolated", "contract revision", "validation"):
+            self.assertIn(phrase, text)
 
 if __name__ == "__main__":
     unittest.main()

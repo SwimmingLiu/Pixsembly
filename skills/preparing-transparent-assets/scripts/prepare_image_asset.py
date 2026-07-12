@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -290,9 +291,46 @@ def read_raw_no_follow(root: Path, screen_id: str, asset_id: str) -> bytes:
                 os.close(descriptor)
 
 
+def read_asset_bytes_no_follow(root: Path, parts: tuple[str, ...]) -> bytes:
+    """Read an assets-relative regular file through descriptor-anchored directories."""
+    descriptors: list[int] = []
+    directory_flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
+    file_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(root / ".pixsembly/assets", directory_flags)
+        descriptors.append(descriptor)
+        for component in parts[:-1]:
+            descriptor = os.open(component, directory_flags, dir_fd=descriptor)
+            descriptors.append(descriptor)
+        file_fd = os.open(parts[-1], file_flags, dir_fd=descriptor)
+        descriptors.append(file_fd)
+        if not stat.S_ISREG(os.fstat(file_fd).st_mode):
+            raise PreparationError("required artifact must be a regular no-follow file")
+        chunks = []
+        while chunk := os.read(file_fd, 1024 * 1024):
+            chunks.append(chunk)
+        return b"".join(chunks)
+    except OSError as exc:
+        raise PreparationError("required artifact path contains an unsafe link or missing component") from exc
+    finally:
+        for descriptor in reversed(descriptors):
+            os.close(descriptor)
+
+
+def decode_object(value: bytes, label: str) -> dict[str, Any]:
+    try:
+        decoded = json.loads(value)
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise PreparationError(f"{label} is malformed") from exc
+    if not isinstance(decoded, dict):
+        raise PreparationError(f"{label} must be an object")
+    return decoded
+
+
 def jobs_for(root: Path, plan: dict[str, Any], manifest: dict[str, Any]) -> list[dict[str, Any]]:
     validate_plan(plan, root)
     raw_records: dict[tuple[str, str], dict[str, Any]] = {}
+    contract_records: dict[tuple[str, str], dict[str, Any]] = {}
     for record in manifest["outputs"]:
         if not isinstance(record, dict):
             raise PreparationError("manifest output is malformed")
@@ -301,6 +339,11 @@ def jobs_for(root: Path, plan: dict[str, Any], manifest: dict[str, Any]) -> list
             if not all(isinstance(item, str) for item in key) or key in raw_records:
                 raise PreparationError("raw artifact identity is malformed or duplicated")
             raw_records[key] = record
+        if record.get("kind") == "background_contract" and record.get("status") == "completed":
+            key = (record.get("screen_id"), record.get("asset_id"))
+            if not all(isinstance(item, str) for item in key) or key in contract_records:
+                raise PreparationError("background contract identity is malformed or duplicated")
+            contract_records[key] = record
     jobs: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
     for screen in plan["screens"]:
@@ -328,6 +371,50 @@ def jobs_for(root: Path, plan: dict[str, Any], manifest: dict[str, Any]) -> list
             source_bytes = read_raw_no_follow(root, screen_id, asset_id)
             if checksum_bytes(source_bytes) != record["checksum"]:
                 raise PreparationError(f"raw artifact checksum mismatch for {asset_id}")
+            contract = None
+            contract_record = None
+            if strategy["mode"] == "key_color":
+                contract_record = contract_records.get(key)
+                revision = contract_record.get("revision") if contract_record is not None else None
+                expected_contract = f"assets/background-contracts/{screen_id}/{asset_id}.r{revision}.json"
+                if (contract_record is None or not isinstance(contract_record.get("revision"), int)
+                        or isinstance(contract_record.get("revision"), bool)
+                        or contract_record.get("path") != expected_contract
+                        or not SHA256.fullmatch(str(contract_record.get("checksum", "")))):
+                    raise PreparationError("approved background contract record is missing or malformed")
+                contract_parts = tuple(Path(contract_record["path"]).parts[1:])
+                contract_bytes = read_asset_bytes_no_follow(root, contract_parts)
+                if checksum_bytes(contract_bytes) != contract_record["checksum"]:
+                    raise PreparationError("background contract checksum mismatch")
+                contract = decode_object(contract_bytes, "background contract")
+                if (contract.get("schema_version") != "1.0" or contract.get("revision") != contract_record["revision"]
+                        or contract.get("screen_id") != screen_id or contract.get("asset_id") != asset_id
+                        or contract.get("mode") != "key_color"):
+                    raise PreparationError("background contract identity is stale or malformed")
+                contract_strategy = {name: contract.get(name) for name in
+                                     ("selected_color", "threshold_delta_e", "feather_delta_e")}
+                parse_color(contract_strategy["selected_color"])
+                for field in ("threshold_delta_e", "feather_delta_e"):
+                    if not isinstance(contract_strategy[field], (int, float)) or isinstance(contract_strategy[field], bool):
+                        raise PreparationError(f"background contract {field} is malformed")
+                strategy = {"needs_transparency": True, "mode": "key_color",
+                            "color": contract["selected_color"], "threshold": 0, "feather": 0,
+                            "despill": contract.get("despill"), "edge_contract": contract.get("edge_contract"),
+                            "padding": contract.get("padding"), **contract_strategy}
+                validate_strategy({name: strategy[name] for name in ("needs_transparency", "mode", "color", "threshold",
+                    "feather", "despill", "edge_contract", "padding")})
+                metadata = decode_object(read_asset_bytes_no_follow(
+                    root, ("raw", screen_id, f"{asset_id}.png.json")), "raw metadata")
+                validation = metadata.get("background_validation")
+                if (metadata.get("output_checksum") != record["checksum"] or
+                        metadata.get("screen_id") != screen_id or metadata.get("asset_id") != asset_id or
+                        metadata.get("background_contract_path") != contract_record["path"] or
+                        metadata.get("background_contract_checksum") != contract_record["checksum"] or
+                        not isinstance(validation, dict) or validation.get("status") != "passed" or
+                        validation.get("failure_code") is not None or
+                        validation.get("raw_checksum") != record["checksum"] or
+                        validation.get("contract_checksum") != contract_record["checksum"]):
+                    raise PreparationError("raw background validation is missing, failed, or stale")
             output_rel = f"assets/prepared/{screen_id}/{asset_id}.png"
             output = confined(root, output_rel, ("assets", "prepared", screen_id))
             metadata = output.with_suffix(".png.json")
@@ -336,6 +423,7 @@ def jobs_for(root: Path, plan: dict[str, Any], manifest: dict[str, Any]) -> list
             jobs.append({"screen_id": screen_id, "asset_id": asset_id, "strategy": strategy,
                          "source": source, "source_bytes": source_bytes,
                          "source_rel": record["path"], "source_checksum": record["checksum"],
+                         "contract": contract, "contract_record": contract_record,
                          "output": output, "output_rel": output_rel})
     return jobs
 
@@ -354,6 +442,59 @@ def key_color_to_alpha(image: Image.Image, strategy: dict[str, Any]) -> Image.Im
                 pixels[x, y] = (red, green, blue, 0)
             elif feather and distance < threshold + feather:
                 pixels[x, y] = (red, green, blue, round(alpha * (distance - threshold) / feather))
+    return rgba
+
+
+def _lab(pixel: tuple[int, int, int]) -> tuple[float, float, float]:
+    linear = []
+    for component in pixel:
+        value = component / 255.0
+        linear.append(value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4)
+    x = (linear[0] * 0.4124 + linear[1] * 0.3576 + linear[2] * 0.1805) / 0.95047
+    y = linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722
+    z = (linear[0] * 0.0193 + linear[1] * 0.1192 + linear[2] * 0.9505) / 1.08883
+    def pivot(value: float) -> float:
+        return value ** (1 / 3) if value > 0.008856 else 7.787 * value + 16 / 116
+    fx, fy, fz = pivot(x), pivot(y), pivot(z)
+    return 116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)
+
+
+def connected_key_color_to_alpha(image: Image.Image, strategy: dict[str, Any]) -> Image.Image:
+    """Remove only the key-color band reachable from the four canvas edges."""
+    selected = strategy.get("selected_color")
+    threshold = strategy.get("threshold_delta_e")
+    feather = strategy.get("feather_delta_e")
+    if not isinstance(threshold, (int, float)) or isinstance(threshold, bool) or threshold < 0:
+        raise PreparationError("background contract threshold_delta_e is malformed")
+    if not isinstance(feather, (int, float)) or isinstance(feather, bool) or feather < 0:
+        raise PreparationError("background contract feather_delta_e is malformed")
+    key = parse_color(selected)
+    rgba = image.convert("RGBA")
+    pixels = rgba.load()
+    target = _lab(key)
+    distances = [[math.dist(_lab(pixels[x, y][:3]), target) for x in range(rgba.width)]
+                 for y in range(rgba.height)]
+    limit = float(threshold) + float(feather)
+    queue: deque[tuple[int, int]] = deque()
+    for x in range(rgba.width):
+        queue.extend(((x, 0), (x, rgba.height - 1)))
+    for y in range(rgba.height):
+        queue.extend(((0, y), (rgba.width - 1, y)))
+    reached: set[tuple[int, int]] = set()
+    while queue:
+        x, y = queue.popleft()
+        if (x, y) in reached or distances[y][x] > limit:
+            continue
+        reached.add((x, y))
+        for nx, ny in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+            if 0 <= nx < rgba.width and 0 <= ny < rgba.height:
+                queue.append((nx, ny))
+    for x, y in reached:
+        red, green, blue, alpha = pixels[x, y]
+        distance = distances[y][x]
+        new_alpha = (0 if distance <= float(threshold) else
+                     round(alpha * (distance - float(threshold)) / max(float(feather), 1e-12)))
+        pixels[x, y] = red, green, blue, max(0, min(alpha, new_alpha))
     return rgba
 
 
@@ -423,7 +564,8 @@ def prepare_bytes(source: bytes, destination: Path, strategy: dict[str, Any]) ->
         destination.write_bytes(source)
         return
     with Image.open(io.BytesIO(source)) as image:
-        converted = (key_color_to_alpha(image, strategy) if strategy["mode"] == "key_color"
+        converted = (connected_key_color_to_alpha(image, strategy) if "selected_color" in strategy
+                     else key_color_to_alpha(image, strategy) if strategy["mode"] == "key_color"
                      else connected_white_to_alpha(image, strategy))
         contract_and_pad(converted, strategy).save(destination, format="PNG", optimize=False)
 
@@ -494,6 +636,10 @@ def run(args: argparse.Namespace) -> int:
                         "input_path": job["source_rel"], "input_checksum": job["source_checksum"],
                         "output_path": job["output_rel"], "output_checksum": checksum(staged_image),
                         "background_strategy": job["strategy"]}
+            if job["contract_record"] is not None:
+                metadata.update({"background_contract_path": job["contract_record"]["path"],
+                                 "background_contract_checksum": job["contract_record"]["checksum"],
+                                 "background_contract_revision": job["contract_record"]["revision"]})
             staged_metadata = staged_image.with_suffix(".png.json")
             staged_metadata.write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
             staged.append((job, staged_image, staged_metadata, metadata))
@@ -508,6 +654,9 @@ def run(args: argparse.Namespace) -> int:
                 "state": "post_processed", "screen_id": job["screen_id"], "asset_id": job["asset_id"],
                 "path": job["output_rel"], "checksum": metadata["output_checksum"],
                 "source_checksum": job["source_checksum"], "background_strategy": job["strategy"]})
+            if job["contract_record"] is not None:
+                manifest["outputs"][-1].update({"background_contract_checksum": job["contract_record"]["checksum"],
+                                                "background_contract_revision": job["contract_record"]["revision"]})
         atomic_manifest(manifest_path, manifest)
         return 0
     except Exception:
