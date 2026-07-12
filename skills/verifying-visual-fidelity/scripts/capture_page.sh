@@ -22,4 +22,15 @@ if ! command -v npx >/dev/null 2>&1 || ! npx --no-install playwright --version >
 fi
 
 mkdir -p "$(dirname "$output")"
-npx --no-install playwright screenshot --browser chromium --viewport-size "$width,$height" "$url" "$output"
+error_file=$(mktemp)
+if ! npx --no-install playwright screenshot --browser chromium --viewport-size "$width,$height" "$url" "$output" 2>"$error_file"; then
+  if grep -Eqi 'executable does not exist|browser.*not (found|installed)|chromium.*missing' "$error_file"; then
+    echo "Missing Chromium browser: run npx playwright install chromium." >&2
+    rm -f "$error_file"
+    exit 3
+  fi
+  cat "$error_file" >&2
+  rm -f "$error_file"
+  exit 1
+fi
+rm -f "$error_file"

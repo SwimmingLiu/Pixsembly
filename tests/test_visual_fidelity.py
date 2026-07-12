@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import math
 import os
 import subprocess
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
+
+from PIL import Image, ImageDraw
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -24,94 +29,157 @@ def load_module(name: str, path: Path):
     return module
 
 
-class ComparisonTests(unittest.TestCase):
-    def test_exact_match_scores_one_and_writes_artifacts(self):
-        module = load_module("compare_mockup", COMPARE_SCRIPT)
-        with tempfile.TemporaryDirectory() as directory:
-            result = module.compare(
-                FIXTURES / "reference.png",
-                FIXTURES / "matching.png",
-                Path(directory),
-            )
-            self.assertEqual(result["score"], 1.0)
-            for name in ("candidate", "diff", "heatmap", "report"):
-                self.assertTrue(Path(result["artifacts"][name]).is_file(), name)
-            self.assertEqual(result["corrections"], [])
+@contextmanager
+def project_run():
+    previous = Path.cwd()
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        os.chdir(root)
+        try:
+            yield root, root / ".pixsembly/verification/runs/test-run"
+        finally:
+            os.chdir(previous)
 
-    def test_shifted_image_fails_threshold_and_categorizes_differences(self):
-        module = load_module("compare_mockup_shifted", COMPARE_SCRIPT)
-        with tempfile.TemporaryDirectory() as directory:
-            result = module.compare(
-                FIXTURES / "reference.png",
-                FIXTURES / "shifted.png",
-                Path(directory),
-            )
-        self.assertLess(result["score"], 0.99)
-        self.assertGreater(result["metrics"]["rms_diff"], 0)
-        self.assertGreater(result["metrics"]["mean_abs_diff"], 0)
-        self.assertEqual(
-            {item["category"] for item in result["corrections"]},
-            {"geometry", "color", "asset"},
-        )
+
+def pair(root: Path, kind: str) -> tuple[Path, Path]:
+    reference = Image.new("RGBA", (40, 40), "white")
+    candidate = Image.new("RGBA", (40, 40), "white")
+    rd, cd = ImageDraw.Draw(reference), ImageDraw.Draw(candidate)
+    rd.rectangle((8, 8, 30, 30), fill="black")
+    if kind == "geometry":
+        cd.rectangle((12, 8, 34, 30), fill="black")
+    elif kind == "color":
+        cd.rectangle((8, 8, 30, 30), fill="red")
+    elif kind == "asset":
+        cd.ellipse((8, 8, 30, 30), fill="black")
+    a, b = root / "reference.png", root / "candidate.png"
+    reference.save(a)
+    candidate.save(b)
+    return a, b
+
+
+class ComparisonTests(unittest.TestCase):
+    def setUp(self):
+        self.module = load_module(self.id(), COMPARE_SCRIPT)
+
+    def test_exact_match_writes_separate_versioned_corrections_contract(self):
+        with project_run() as (_, run):
+            result = self.module.compare(FIXTURES / "reference.png", FIXTURES / "matching.png", run)
+            self.assertEqual(result["score"], 1.0)
+            self.assertEqual(set(result["artifacts"]), {"candidate", "diff", "heatmap", "report", "corrections"})
+            corrections = json.loads(Path(result["artifacts"]["corrections"]).read_text())
+            self.assertEqual(corrections["schema_version"], "1.0")
+            self.assertEqual(corrections["kind"], "visual_corrections")
+            self.assertEqual(corrections["text"], {})
+            self.assertEqual(corrections["styles"], {})
+            report = json.loads(Path(result["artifacts"]["report"]).read_text())
+            self.assertNotIn("text", report)
+            self.assertNotIn("styles", report)
+
+    def test_isolated_differences_have_only_measured_category_and_targeted_map(self):
+        for kind in ("geometry", "color", "asset"):
+            with self.subTest(kind=kind), project_run() as (root, run):
+                reference, candidate = pair(root, kind)
+                result = self.module.compare(reference, candidate, run)
+                self.assertEqual([item["category"] for item in result["differences"]], [kind])
+                correction = json.loads(Path(result["artifacts"]["corrections"]).read_text())
+                self.assertEqual(set(correction["styles"]), {"page"})
+                self.assertIn(kind, correction["evidence"])
 
     def test_candidate_is_normalized_to_reference_dimensions(self):
-        module = load_module("compare_mockup_normalized", COMPARE_SCRIPT)
-        from PIL import Image
-
-        with tempfile.TemporaryDirectory() as directory:
-            candidate = Path(directory) / "small.png"
+        with project_run() as (root, run):
+            candidate = root / "small.png"
             Image.new("RGB", (20, 20), "white").save(candidate)
-            result = module.compare(FIXTURES / "reference.png", candidate, Path(directory) / "run")
+            result = self.module.compare(FIXTURES / "reference.png", candidate, run)
             with Image.open(result["artifacts"]["candidate"]) as normalized:
                 self.assertEqual(normalized.size, (80, 60))
+
+    def test_transparent_hidden_rgb_is_equal_after_defined_composite(self):
+        with project_run() as (root, run):
+            a = Image.new("RGBA", (20, 20), (255, 0, 0, 0))
+            b = Image.new("RGBA", (20, 20), (0, 255, 0, 0))
+            reference, candidate = root / "a.png", root / "b.png"
+            a.save(reference); b.save(candidate)
+            result = self.module.compare(reference, candidate, run)
+            self.assertEqual(result["score"], 1.0)
+            self.assertEqual(result["metrics"]["alpha_background"], "#ffffff")
+
+    def test_animated_input_is_rejected(self):
+        with project_run() as (root, run):
+            animated = root / "animated.gif"
+            Image.new("RGB", (10, 10), "white").save(
+                animated, save_all=True, append_images=[Image.new("RGB", (10, 10), "black")]
+            )
+            with self.assertRaisesRegex(ValueError, "animated"):
+                self.module.compare(animated, animated, run)
+
+    def test_output_must_be_beneath_runs_root(self):
+        with project_run() as (root, _):
+            with self.assertRaisesRegex(ValueError, "verification/runs"):
+                self.module.compare(FIXTURES / "reference.png", FIXTURES / "matching.png", root / "outside")
+
+    def test_symlink_victim_is_not_overwritten(self):
+        with project_run() as (root, run):
+            run.mkdir(parents=True)
+            victim = root / "victim.json"
+            victim.write_text("owned")
+            (run / "report.json").symlink_to(victim)
+            with self.assertRaisesRegex(ValueError, "symlink"):
+                self.module.compare(FIXTURES / "reference.png", FIXTURES / "matching.png", run)
+            self.assertEqual(victim.read_text(), "owned")
 
 
 class StopPolicyTests(unittest.TestCase):
     def setUp(self):
-        self.module = load_module("verification_loop", LOOP_SCRIPT)
+        self.module = load_module(self.id(), LOOP_SCRIPT)
 
-    def test_stops_when_threshold_passes(self):
-        result = self.module.should_stop([{"score": 0.995}], 6, 0.99)
+    def test_threshold_has_precedence_over_user_decision(self):
+        result = self.module.should_stop([{"score": .995, "requires_user_decision": True}], 6, .99)
         self.assertEqual(result, {"stop": True, "reason": "threshold_met"})
 
-    def test_stops_at_max_iterations(self):
-        history = [{"score": score} for score in (0.7, 0.8, 0.9)]
-        result = self.module.should_stop(history, 3, 0.99)
-        self.assertEqual(result, {"stop": True, "reason": "max_iterations"})
+    def test_zero_max_stops_even_with_empty_history(self):
+        self.assertEqual(self.module.should_stop([], 0, .99), {"stop": True, "reason": "max_iterations"})
 
-    def test_stops_after_two_rounds_without_material_improvement(self):
-        history = [{"score": score} for score in (0.80, 0.805, 0.806)]
-        result = self.module.should_stop(history, 8, 0.99)
-        self.assertEqual(result, {"stop": True, "reason": "no_material_improvement"})
+    def test_stop_conditions_and_continue(self):
+        cases = [
+            ([{"score": .7}, {"score": .8}, {"score": .9}], 3, "max_iterations"),
+            ([{"score": .8}, {"score": .805}, {"score": .806}], 8, "no_material_improvement"),
+            ([{"score": .8, "requires_user_decision": True}], 8, "user_decision_required"),
+        ]
+        for history, limit, reason in cases:
+            with self.subTest(reason=reason):
+                self.assertEqual(self.module.should_stop(history, limit, .99), {"stop": True, "reason": reason})
+        self.assertEqual(self.module.should_stop([{"score": .7}, {"score": .8}], 8, .99), {"stop": False, "reason": "continue"})
 
-    def test_stops_for_user_design_decision(self):
-        history = [{"score": 0.8, "requires_user_decision": True}]
-        result = self.module.should_stop(history, 8, 0.99)
-        self.assertEqual(result, {"stop": True, "reason": "user_decision_required"})
-
-    def test_continues_when_no_terminal_condition_applies(self):
-        history = [{"score": 0.7}, {"score": 0.8}]
-        result = self.module.should_stop(history, 8, 0.99)
-        self.assertEqual(result, {"stop": False, "reason": "continue"})
+    def test_rejects_invalid_policy_and_scores(self):
+        invalid = [
+            ([], -1, .9), ([], 1, -0.1), ([], 1, 1.1), ([], 1, math.nan),
+            ([{"score": math.inf}], 1, .9), ([{"score": -0.1}], 1, .9), ([{"score": 1.1}], 1, .9),
+        ]
+        for history, limit, threshold in invalid:
+            with self.subTest(history=history, limit=limit, threshold=threshold), self.assertRaises(ValueError):
+                self.module.should_stop(history, limit, threshold)
 
 
 class SkillBehaviorTests(unittest.TestCase):
-    def test_with_skill_measures_reports_and_stops_without_editing_frontend(self):
-        text = (ROOT / "tests/skill_behavior/verifying-visual-fidelity/with-skill.md").read_text()
-        for phrase in ("measure", "report", "terminal condition", "never edits frontend"):
-            self.assertIn(phrase, text.lower())
+    def test_with_skill_measures_routes_corrections_and_stops_without_edits(self):
+        text = (ROOT / "tests/skill_behavior/verifying-visual-fidelity/with-skill.md").read_text().lower()
+        for phrase in ("measure", "report", "terminal condition", "never edits frontend", "visual_corrections", "generating-frontend"):
+            self.assertIn(phrase, text)
 
-    def test_capture_script_reports_missing_browser_dependency(self):
+    def test_capture_reports_missing_cli_or_chromium(self):
         script = SKILL / "scripts/capture_page.sh"
         with tempfile.TemporaryDirectory() as directory:
-            result = subprocess.run(
-                ["/bin/bash", str(script), "http://localhost:3000", "1440x900", str(Path(directory) / "page.png")],
-                text=True,
-                capture_output=True,
-                env={**os.environ, "PATH": directory},
-            )
-        self.assertEqual(result.returncode, 3)
-        self.assertIn("Missing browser dependency", result.stderr)
+            result = subprocess.run(["/bin/bash", str(script), "http://localhost", "100x100", f"{directory}/p.png"], text=True, capture_output=True, env={**os.environ, "PATH": directory})
+            self.assertEqual(result.returncode, 3)
+            self.assertIn("Missing browser dependency", result.stderr)
+
+            fake = Path(directory) / "npx"
+            fake.write_text("#!/bin/sh\n[ \"$3\" = --version ] && exit 0\necho 'Executable does not exist at chromium' >&2\nexit 1\n")
+            fake.chmod(0o755)
+            result = subprocess.run(["/bin/bash", str(script), "http://localhost", "100x100", f"{directory}/p.png"], text=True, capture_output=True, env={**os.environ, "PATH": f"{directory}:/bin:/usr/bin"})
+            self.assertEqual(result.returncode, 3)
+            self.assertIn("Chromium", result.stderr)
 
 
 if __name__ == "__main__":
