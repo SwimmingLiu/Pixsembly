@@ -46,7 +46,9 @@ Offline tests use deterministic fixtures and do not require provider credentials
 
 ## Frontend generation
 
-`generating-frontend` detects React, Vue, or static HTML internally from the target project. These adapters are not separate user-facing skills. Generation consumes validated UI IR and prepared assets, refuses unsafe paths and unowned files, and records generated-file checksums for safe regeneration.
+`generating-frontend` detects React, Vue, or static HTML internally from the target project. These adapters are not separate user-facing skills. Generation accepts only canonical `.pixsembly/ui-ir/screens/<screen-id>.json` input with a strict successful validation report and a lifecycle manifest whose checksums bind both artifacts. Missing, stale, malformed, mismatched, or symlinked evidence is rejected before source generation.
+
+Generated source is published only through no-follow, race-checked writes. Differing unowned files are rejected unless the caller explicitly authorizes `--overwrite`. Each successful run inherits the UI IR manifest mode, increments the frontend revision, records the UI IR and validation inputs, and preserves checksum-bound source evidence under `.pixsembly/frontend/history/<revision>/`; the current lifecycle manifest remains at `.pixsembly/frontend/manifest.json`.
 
 ## Visual verification
 

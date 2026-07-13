@@ -9,10 +9,10 @@ import hashlib
 import html
 import json
 import re
-import shutil
 import os
 import secrets
 import stat
+import importlib.util
 from pathlib import Path
 from typing import Any
 
@@ -215,7 +215,8 @@ def _write_report(target: Path, report: dict[str, Any]) -> None:
                         (json.dumps(report, indent=2, sort_keys=True) + "\n").encode(), json_owner=True)
 
 
-def _atomic_owned_write(root: Path, relative: Path, content: bytes, *, header: str = "", json_owner: bool = False) -> None:
+def _atomic_owned_write(root: Path, relative: Path, content: bytes, *, header: str = "", json_owner: bool = False,
+                        authorized_overwrite: bool = False, immutable: bool = False) -> None:
     if relative.is_absolute() or ".." in relative.parts: raise FrontendGenerationError("unsafe output path")
     descriptors = [os.open(root, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))]
     existing_identity = None; temporary = f".{relative.name}.{secrets.token_hex(8)}.tmp"
@@ -238,7 +239,9 @@ def _atomic_owned_write(root: Path, relative: Path, content: bytes, *, header: s
                     try: json_owned = json.loads(old).get("created_by") == "generating-frontend"
                     except (json.JSONDecodeError, UnicodeDecodeError, AttributeError): pass
                 owned = (header and old.startswith(header.encode())) or json_owned
-                if old != content and not owned: raise FrontendGenerationError("refusing to overwrite unowned file")
+                if immutable and old != content: raise FrontendGenerationError("refusing to overwrite immutable evidence")
+                if old != content and not owned and not authorized_overwrite:
+                    raise FrontendGenerationError("refusing to overwrite unowned file")
                 existing_identity = (info.st_dev, info.st_ino)
             finally: os.close(existing)
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600, dir_fd=current)
@@ -259,7 +262,7 @@ def _atomic_owned_write(root: Path, relative: Path, content: bytes, *, header: s
         for descriptor in reversed(descriptors): os.close(descriptor)
 
 
-def generate(ir: dict, target: Path, adapter: str, corrections: dict | None, overwrite: bool = False) -> list[Path]:
+def _generate_files(ir: dict, target: Path, adapter: str, corrections: dict | None, overwrite: bool = False) -> list[Path]:
     """Generate adapter files safely and return all intended output paths."""
     target = Path(target)
     target.mkdir(parents=True, exist_ok=True)
@@ -267,8 +270,11 @@ def generate(ir: dict, target: Path, adapter: str, corrections: dict | None, ove
     report: dict[str, Any] = {"adapter": adapter, "created": [], "updated": [], "skipped": [], "conflicted": []}
     for relative, content in planned.items():
         destination = target / relative
-        if destination.exists() and destination.read_text(encoding="utf-8") != content:
-            owned = _is_owned(relative, destination.read_text(encoding="utf-8"))
+        old = _read_canonical(target.resolve(), relative) if os.path.lexists(destination) else None
+        if old is not None and old != content.encode():
+            try: old_text = old.decode("utf-8")
+            except UnicodeDecodeError: old_text = ""
+            owned = _is_owned(relative, old_text)
             if not owned and not overwrite:
                 report["conflicted"].append(relative.as_posix())
     if report["conflicted"]:
@@ -276,14 +282,149 @@ def generate(ir: dict, target: Path, adapter: str, corrections: dict | None, ove
         raise FrontendGenerationError("refusing to overwrite unowned files: " + ", ".join(report["conflicted"]))
     for relative, content in planned.items():
         destination = target / relative
-        if destination.exists() and destination.read_text(encoding="utf-8") == content:
+        old = _read_canonical(target.resolve(), relative) if os.path.lexists(destination) else None
+        if old == content.encode():
             report["skipped"].append(relative.as_posix())
             continue
-        outcome = "updated" if destination.exists() else "created"
-        _atomic_owned_write(target, relative, content.encode(), header=OWNERSHIP_HEADERS[relative.suffix])
+        outcome = "updated" if old is not None else "created"
+        _atomic_owned_write(target, relative, content.encode(), header=OWNERSHIP_HEADERS[relative.suffix],
+                            authorized_overwrite=overwrite)
         report[outcome].append(relative.as_posix())
     _write_report(target, report)
     return [target / relative for relative in planned]
+
+
+def _read_canonical(root: Path, relative: Path) -> bytes:
+    if relative.is_absolute() or ".." in relative.parts:
+        raise FrontendGenerationError("unsafe validation evidence path")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0); directories: list[int] = []
+    try:
+        current = os.open(root, flags | os.O_DIRECTORY); directories.append(current)
+        for part in relative.parts[:-1]:
+            current = os.open(part, flags | os.O_DIRECTORY, dir_fd=current); directories.append(current)
+        fd = os.open(relative.name, flags, dir_fd=current)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode): raise FrontendGenerationError("validation evidence is not regular")
+            return b"".join(iter(lambda: os.read(fd, 1024 * 1024), b""))
+        finally: os.close(fd)
+    except OSError as exc:
+        raise FrontendGenerationError(f"missing or unsafe validation evidence: {relative}") from exc
+    finally:
+        for fd in reversed(directories): os.close(fd)
+
+
+def _checksum(value: bytes) -> str:
+    return "sha256:" + hashlib.sha256(value).hexdigest()
+
+
+def _validate_lifecycle_manifest(value: Any, label: str) -> None:
+    spec = importlib.util.spec_from_file_location(
+        "pixsembly_frontend_contracts", SKILL_ROOT.parents[1] / "scripts/pixsembly_contracts.py"
+    )
+    if spec is None or spec.loader is None:
+        raise FrontendGenerationError("Pixsembly manifest validator unavailable")
+    contracts = importlib.util.module_from_spec(spec); spec.loader.exec_module(contracts)
+    try:
+        contracts.validate_manifest(value)
+    except ValueError as exc:
+        raise FrontendGenerationError(f"invalid {label} manifest") from exc
+
+
+def _validated_existing_frontend_manifest(root: Path) -> tuple[dict[str, Any] | None, bytes | None]:
+    relative = Path(".pixsembly/frontend/manifest.json")
+    if not os.path.lexists(root / relative):
+        return None, None
+    content = _read_canonical(root.resolve(), relative)
+    try:
+        value = json.loads(content)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise FrontendGenerationError("invalid existing frontend manifest") from exc
+    _validate_lifecycle_manifest(value, "existing frontend")
+    if (value.get("schema_version") != "1.0" or value.get("stage") != "frontend"
+            or value.get("created_by") != "generating-frontend" or value.get("revision") < 1):
+        raise FrontendGenerationError("invalid existing frontend manifest")
+    input_keys = {"kind", "status", "path", "checksum"}
+    if (len(value["inputs"]) != 2 or any(not isinstance(item, dict) or set(item) != input_keys
+            or item.get("status") != "completed" for item in value["inputs"])
+            or {item["kind"] for item in value["inputs"]} != {"ui_ir", "ui_ir_validation"}):
+        raise FrontendGenerationError("invalid existing frontend manifest")
+    if (not value["outputs"] or any(not isinstance(item, dict) or set(item) != input_keys
+            or item.get("kind") != "frontend_source" or item.get("status") != "completed"
+            for item in value["outputs"])):
+        raise FrontendGenerationError("invalid existing frontend manifest")
+    return value, content
+
+
+def _validated_ir(root: Path, requested: Path) -> tuple[dict[str, Any], list[dict[str, Any]], str]:
+    lexical_root = Path(os.path.abspath(root))
+    try: relative = Path(os.path.abspath(requested)).relative_to(lexical_root)
+    except ValueError as exc: raise FrontendGenerationError("UI IR must be canonical validation input") from exc
+    if len(relative.parts) != 4 or relative.parts[:3] != (".pixsembly", "ui-ir", "screens") or relative.suffix != ".json":
+        raise FrontendGenerationError("UI IR must be canonical validation input")
+    root = root.resolve()
+    screen_id = relative.stem
+    ir_bytes = _read_canonical(root, relative)
+    report_relative = Path(f".pixsembly/ui-ir/validation/{screen_id}.json")
+    manifest_relative = Path(".pixsembly/ui-ir/manifest.json")
+    report_bytes = _read_canonical(root, report_relative); manifest_bytes = _read_canonical(root, manifest_relative)
+    try: ir = json.loads(ir_bytes); report = json.loads(report_bytes); manifest = json.loads(manifest_bytes)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc: raise FrontendGenerationError("invalid validation evidence JSON") from exc
+    expected_report_keys = {"schema_version", "screen_id", "valid", "source_path", "source_checksum", "errors"}
+    if (not isinstance(report, dict) or set(report) != expected_report_keys or report.get("schema_version") != "1.0"
+            or report.get("screen_id") != screen_id or report.get("valid") is not True or report.get("errors") != []
+            or report.get("source_path") != relative.as_posix() or report.get("source_checksum") != _checksum(ir_bytes)):
+        raise FrontendGenerationError("invalid or stale UI IR validation report")
+    _validate_lifecycle_manifest(manifest, "UI IR validation")
+    if (manifest.get("schema_version") != "1.0" or manifest.get("stage") != "ui-ir"
+            or manifest.get("status") != "completed" or manifest.get("created_by") != "validating-ui-ir"
+            or manifest.get("revision") < 1 or manifest.get("inputs") != [] or manifest.get("errors") != []):
+        raise FrontendGenerationError("invalid UI IR validation manifest")
+    expected = {("ui_ir", relative.relative_to(".pixsembly").as_posix(), _checksum(ir_bytes)),
+                ("ui_ir_validation", report_relative.relative_to(".pixsembly").as_posix(), _checksum(report_bytes))}
+    output_keys = {"kind", "status", "path", "checksum"}
+    if (len(manifest["outputs"]) != 2
+            or any(not isinstance(item, dict) or set(item) != output_keys or item.get("status") != "completed"
+                   for item in manifest["outputs"])):
+        raise FrontendGenerationError("invalid UI IR validation manifest")
+    actual = {(item["kind"], item["path"], item["checksum"]) for item in manifest["outputs"]}
+    if actual != expected: raise FrontendGenerationError("mismatched UI IR validation manifest")
+    inputs = [{"kind": kind, "status": "completed", "path": path, "checksum": checksum}
+              for kind, path, checksum in sorted(expected)]
+    return ir, inputs, manifest["mode"]
+
+
+def generate(ir_path: Path, target: Path, adapter: str | None = None, corrections: dict | None = None,
+             overwrite: bool = False) -> list[Path]:
+    """Validate canonical evidence, generate files, and publish revisioned evidence."""
+    target = Path(target)
+    ir, manifest_inputs, mode = _validated_ir(target, Path(ir_path))
+    selected = select_adapter(target, adapter)
+    existing_manifest, existing_payload = _validated_existing_frontend_manifest(target)
+    revision = existing_manifest["revision"] + 1 if existing_manifest is not None else 1
+    outputs = _generate_files(ir, target, selected, corrections, overwrite=overwrite)
+    if existing_manifest is not None and existing_payload is not None:
+        _atomic_owned_write(target, Path(f".pixsembly/frontend/history/{existing_manifest['revision']}/manifest.json"),
+                            existing_payload, json_owner=True, immutable=True)
+    manifest_outputs = []
+    for path in outputs:
+        relative = path.relative_to(target).as_posix()
+        evidence = target / f".pixsembly/frontend/history/{revision}/generated" / relative
+        _atomic_owned_write(target, evidence.relative_to(target), path.read_bytes(),
+                            header=OWNERSHIP_HEADERS[path.suffix], immutable=True)
+        manifest_outputs.append({"kind": "frontend_source", "status": "completed",
+            "path": evidence.relative_to(target / ".pixsembly").as_posix(),
+            "checksum": "sha256:" + hashlib.sha256(evidence.read_bytes()).hexdigest()})
+    approved_by = "automation" if mode == "automatic" else None
+    manifest = {"schema_version": "1.0", "stage": "frontend", "status": "completed", "mode": mode,
+        "revision": revision, "inputs": manifest_inputs, "outputs": manifest_outputs,
+        "approval": {"required": False, "status": "not_required", "approved_by": approved_by},
+        "errors": [], "created_by": "generating-frontend"}
+    payload = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
+    _atomic_owned_write(target, Path(f".pixsembly/frontend/history/{revision}/manifest.json"), payload,
+                        json_owner=True, immutable=True)
+    _atomic_owned_write(target, Path(".pixsembly/frontend/manifest.json"),
+                        payload, json_owner=True)
+    return outputs
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -294,24 +435,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--corrections", type=Path)
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args(argv)
-    ir = json.loads(args.ir.read_text(encoding="utf-8"))
     corrections = json.loads(args.corrections.read_text(encoding="utf-8")) if args.corrections else None
-    adapter = select_adapter(args.target, args.adapter)
-    outputs = generate(ir, args.target, adapter, corrections, overwrite=args.overwrite)
-    manifest_outputs = []
-    for path in outputs:
-        relative = path.relative_to(args.target).as_posix()
-        evidence = args.target / ".pixsembly/frontend/generated" / relative
-        _atomic_owned_write(args.target, evidence.relative_to(args.target), path.read_bytes(), header=OWNERSHIP_HEADERS[path.suffix])
-        manifest_outputs.append({"kind": "frontend_source", "status": "completed",
-            "path": evidence.relative_to(args.target / ".pixsembly").as_posix(),
-            "checksum": "sha256:" + hashlib.sha256(evidence.read_bytes()).hexdigest()})
-    manifest = {"schema_version": "1.0", "stage": "frontend", "status": "completed", "mode": "interactive",
-        "revision": 1, "inputs": [], "outputs": manifest_outputs,
-        "approval": {"required": False, "status": "not_required", "approved_by": None},
-        "errors": [], "created_by": "generating-frontend"}
-    _atomic_owned_write(args.target, Path(".pixsembly/frontend/manifest.json"),
-                        (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode(), json_owner=True)
+    generate(args.ir, args.target, args.adapter, corrections, overwrite=args.overwrite)
     return 0
 
 

@@ -120,7 +120,7 @@ class ComparisonTests(unittest.TestCase):
                 "component_tree": {"id": "home-page", "type": "page", "children": []},
             }
             target = root / "frontend"
-            frontend.generate(ir, target, "html", corrections)
+            frontend._generate_files(ir, target, "html", corrections)
             css = (target / "src/styles/pixsembly.css").read_text()
             self.assertIn('[data-component-id="home-page"]', css)
             self.assertIn("transform: translate(-4px, 0px)", css)

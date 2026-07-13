@@ -167,13 +167,22 @@ class FullSkillCaseTests(unittest.TestCase):
                 self.assertLess(attempt["net_error"], 0)
             self.assertEqual(report["skills_verified"], 11)
             self.assertEqual(report["status"], "passed")
-            frontend_manifest = json.loads((output / ".pixsembly/frontend/manifest.json").read_text())
-            manifest_paths = {".pixsembly/" + item["path"] for item in frontend_manifest["outputs"]}
             frontend_ledger = next(entry for entry in report["ledger"] if entry["skill"] == "generating-frontend")
             self.assertEqual(len(frontend_ledger["commands"]), 3)
-            for command in frontend_ledger["commands"]:
-                snap_paths = {item["path"] for item in command["produced"] if item["path"].startswith(".pixsembly/frontend/generated/")}
+            for expected_revision, command in enumerate(frontend_ledger["commands"], 1):
+                manifest_item = next(item for item in command["produced"]
+                    if item["path"] == f".pixsembly/frontend/history/{expected_revision}/manifest.json")
+                revision_manifest = json.loads((output / manifest_item["snapshot_path"]).read_text())
+                self.assertEqual(revision_manifest["revision"], expected_revision)
+                self.assertEqual({item["kind"] for item in revision_manifest["inputs"]}, {"ui_ir", "ui_ir_validation"})
+                manifest_paths = {".pixsembly/" + item["path"] for item in revision_manifest["outputs"]}
+                snap_paths = {item["path"] for item in command["produced"]
+                    if item["path"].startswith(f".pixsembly/frontend/history/{expected_revision}/generated/")}
                 self.assertEqual(snap_paths, manifest_paths)
+            frontend_manifest = json.loads((output / ".pixsembly/frontend/manifest.json").read_text())
+            self.assertEqual(frontend_manifest["revision"], 3)
+            self.assertEqual(frontend_manifest["mode"], json.loads(
+                (output / ".pixsembly/ui-ir/manifest.json").read_text())["mode"])
             broken = json.loads(json.dumps(report)); broken["ledger"] = broken["ledger"][:-1]
             with self.assertRaises(RuntimeError): runner.validate_case_report(output, broken)
             self.assertNotEqual(broken["status"], "passed")

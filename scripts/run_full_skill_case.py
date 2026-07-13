@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import ipaddress
+import re
 import stat
 import socketserver
 import threading
@@ -251,11 +252,19 @@ def validate_case_report(root: Path, report: dict[str, object]) -> int:
                 raise RuntimeError("manifest output checksum invariant failed")
     if not json.loads((root / ".pixsembly/ui-ir/validation/home.json").read_text()).get("valid"):
         raise RuntimeError("UI validation invariant failed")
-    frontend = json.loads((root / ".pixsembly/frontend/manifest.json").read_text())
-    frontend_paths = {".pixsembly/" + item["path"] for item in frontend["outputs"]}
     frontend_entry = next(entry for entry in ledger if entry.get("skill") == "generating-frontend")
     for command in frontend_entry["commands"]:
-        snapshots = {item["path"] for item in command["produced"] if item["path"].startswith(".pixsembly/frontend/generated/")}
+        manifests = [item for item in command["produced"]
+                     if re.fullmatch(r"\.pixsembly/frontend/history/\d+/manifest\.json", item["path"])]
+        if len(manifests) != 1: raise RuntimeError("frontend revision manifest was not snapshotted immediately")
+        manifest_item = manifests[0]
+        manifest = json.loads((root / manifest_item["snapshot_path"]).read_text())
+        revision = manifest["revision"]
+        if manifest_item.get("revision") != revision:
+            raise RuntimeError("frontend revision snapshot metadata mismatch")
+        frontend_paths = {".pixsembly/" + item["path"] for item in manifest["outputs"]}
+        snapshots = {item["path"] for item in command["produced"]
+                     if item["path"].startswith(f".pixsembly/frontend/history/{revision}/generated/")}
         if snapshots != frontend_paths: raise RuntimeError("frontend manifest outputs were not snapshotted immediately")
     prepared = Image.open(root / ".pixsembly/assets/prepared/home/aurora-hero.png").convert("RGBA")
     pixels = list(prepared.get_flattened_data())
@@ -333,12 +342,14 @@ def main() -> int:
 
     frontend_script = script("skills/generating-frontend/scripts/generate_frontend.py")
     index = out / "index.html"; frontend_manifest = out / ".pixsembly/frontend/manifest.json"
-    frontend_generated = [out / ".pixsembly/frontend/generated/index.html",
-                          out / ".pixsembly/frontend/generated/src/styles/pixsembly.css"]
-    frontend_outputs = [index, out / "src/styles/pixsembly.css", frontend_manifest,
-                        out / ".pixsembly/frontend/generation-report.json",
-                        *frontend_generated]
-    flow.command("generating-frontend", [py, frontend_script, ui_ir, out, "--adapter", "html"], frontend_outputs,
+    def frontend_outputs(revision: int) -> tuple[list[Path], list[Path]]:
+        generated = [out / f".pixsembly/frontend/history/{revision}/generated/index.html",
+                     out / f".pixsembly/frontend/history/{revision}/generated/src/styles/pixsembly.css"]
+        return ([index, out / "src/styles/pixsembly.css", frontend_manifest,
+                 out / ".pixsembly/frontend/generation-report.json",
+                 out / f".pixsembly/frontend/history/{revision}/manifest.json", *generated], generated)
+    outputs, frontend_generated = frontend_outputs(1)
+    flow.command("generating-frontend", [py, frontend_script, ui_ir, out, "--adapter", "html"], outputs,
                  force_snapshot=frontend_generated)
     flow.artifact("generating-frontend", index); flow.artifact("generating-frontend", frontend_manifest)
     capture = script("skills/verifying-visual-fidelity/scripts/capture_page.sh"); compare = script("skills/verifying-visual-fidelity/scripts/compare_mockup.py")
@@ -362,14 +373,16 @@ def main() -> int:
         flow.command("verifying-visual-fidelity", [py, compare, mockup, baseline_png, "--output-dir", runs / "baseline"], comparison_outputs("baseline"), cwd=out)
         shift_input = out / "shift-input.json"; shift_input.write_text('{"styles":{"aurora-home":{"transform":"translateX(24px)"}}}\n')
         flow.orchestration([shift_input])
-        flow.command("generating-frontend", [py, frontend_script, ui_ir, out, "--adapter", "html", "--corrections", shift_input, "--overwrite"], frontend_outputs,
+        outputs, frontend_generated = frontend_outputs(2)
+        flow.command("generating-frontend", [py, frontend_script, ui_ir, out, "--adapter", "html", "--corrections", shift_input, "--overwrite"], outputs,
                      force_snapshot=frontend_generated)
         shifted_png = runs / "shifted-render/candidate.png"
         capture_and_audit(shifted_png, out / ".pixsembly/verification/shifted-netlog.json")
         flow.command("verifying-visual-fidelity", [py, compare, mockup, shifted_png, "--output-dir", runs / "shift"], comparison_outputs("shift"), cwd=out)
         correction_route = flow.command("using-pixsembly", [py, script("skills/using-pixsembly/scripts/pixsembly_state.py"), "next", out], [])
         correction_file = out / json.loads(correction_route.stdout)["correction_file"]
-        flow.command("generating-frontend", [py, frontend_script, ui_ir, out, "--adapter", "html", "--corrections", correction_file, "--overwrite"], frontend_outputs,
+        outputs, frontend_generated = frontend_outputs(3)
+        flow.command("generating-frontend", [py, frontend_script, ui_ir, out, "--adapter", "html", "--corrections", correction_file, "--overwrite"], outputs,
                      force_snapshot=frontend_generated)
         corrected_png = runs / "corrected-render/candidate.png"
         capture_and_audit(corrected_png, out / ".pixsembly/verification/corrected-netlog.json")
