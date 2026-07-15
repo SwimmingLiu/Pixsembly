@@ -10,6 +10,7 @@ import unittest
 import importlib.util
 import ipaddress
 import re
+import time
 from unittest import mock
 from urllib.parse import urlparse
 from pathlib import Path
@@ -94,6 +95,36 @@ class FullSkillCaseTests(unittest.TestCase):
                             raise RuntimeError(f"injected {stage}")
                 self.assertFalse(profile.exists())
                 self.assertEqual(proxy.server.socket.fileno(), -1)
+
+    def test_workflow_timeout_kills_and_reaps_child_process_group(self):
+        spec = importlib.util.spec_from_file_location("case_runner_timeout", RUNNER)
+        runner = importlib.util.module_from_spec(spec); assert spec.loader is not None; spec.loader.exec_module(runner)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve(); child_pid = root / "child.pid"; grandchild_pid = root / "grandchild.pid"
+            code = (
+                "import pathlib,subprocess,sys,time,os; "
+                f"pathlib.Path({str(child_pid)!r}).write_text(str(os.getpid())); "
+                "p=subprocess.Popen([sys.executable,'-c',"
+                f"\"import pathlib,os,time; pathlib.Path({str(grandchild_pid)!r}).write_text(str(os.getpid())); time.sleep(60)\"]); "
+                "time.sleep(60)"
+            )
+            flow = runner.Workflow(root, command_timeout=0.4, terminate_grace=0.2)
+            started = time.monotonic()
+            with self.assertRaisesRegex(RuntimeError, "timed out"):
+                flow.command("using-pixsembly", [sys.executable, "-c", code], [])
+            self.assertLess(time.monotonic() - started, 3.0)
+            self.assertTrue(child_pid.is_file()); self.assertTrue(grandchild_pid.is_file())
+            pids = (int(child_pid.read_text()), int(grandchild_pid.read_text()))
+            for _ in range(40):
+                alive = []
+                for pid in pids:
+                    try: os.kill(pid, 0); alive.append(pid)
+                    except ProcessLookupError: pass
+                if not alive: break
+                time.sleep(0.05)
+            self.assertEqual(alive, [])
+            command = flow.ledger["using-pixsembly"]["commands"][0]
+            self.assertTrue(command["timed_out"])
 
     @unittest.skipUnless(Path("/tmp").exists(), "requires /tmp")
     def test_trusted_tmp_alias_is_accepted_but_other_symlink_ancestors_are_rejected(self):
@@ -189,6 +220,12 @@ class FullSkillCaseTests(unittest.TestCase):
             broken = json.loads(json.dumps(report)); broken["provider_accounting"]["provider_calls_total"] = 3
             with self.assertRaises(RuntimeError): runner.validate_case_report(output, broken)
             self.assertNotEqual(broken["status"], "passed")
+            for field, forged in (("path", "../victim"), ("snapshot_path", ".pixsembly-audit/0001/../victim")):
+                broken = json.loads(json.dumps(report))
+                frontend = next(entry for entry in broken["ledger"] if entry["skill"] == "generating-frontend")
+                frontend["commands"][0]["produced"][0][field] = forged
+                with self.assertRaises(RuntimeError): runner.validate_case_report(output, broken)
+                self.assertEqual(broken["status"], "failed")
             first_command = frontend_ledger["commands"][0]
             manifest_item = next(item for item in first_command["produced"]
                 if item["path"] == ".pixsembly/frontend/history/1/manifest.json")

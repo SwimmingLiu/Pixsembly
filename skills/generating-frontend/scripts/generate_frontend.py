@@ -13,7 +13,7 @@ import os
 import secrets
 import stat
 import importlib.util
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 
@@ -432,6 +432,17 @@ def _checksum(value: bytes) -> str:
     return "sha256:" + hashlib.sha256(value).hexdigest()
 
 
+def _canonical_manifest_path(value: Any, label: str, prefix: tuple[str, ...] | None = None) -> PurePosixPath:
+    if not isinstance(value, str) or not value or "\\" in value:
+        raise FrontendGenerationError(f"invalid {label} manifest path")
+    path = PurePosixPath(value)
+    if (path.is_absolute() or path.as_posix() != value or not path.parts
+            or any(part in {"", ".", ".."} for part in path.parts)
+            or (prefix is not None and path.parts[:len(prefix)] != prefix)):
+        raise FrontendGenerationError(f"invalid {label} manifest path")
+    return path
+
+
 def _validate_lifecycle_manifest(value: Any, label: str) -> None:
     spec = importlib.util.spec_from_file_location(
         "pixsembly_frontend_contracts", SKILL_ROOT.parents[1] / "scripts/pixsembly_contracts.py"
@@ -461,13 +472,20 @@ def _strict_frontend_manifest(value: Any, revision: int, label: str) -> None:
     paths = [item["path"] for item in value["outputs"]]
     if len(paths) != len(set(paths)):
         raise FrontendGenerationError(f"invalid {label} manifest: duplicate outputs")
-    prefix = f"frontend/history/{revision}/generated/"
-    if any(not path.startswith(prefix) or path == prefix or ".." in Path(path).parts for path in paths):
-        raise FrontendGenerationError(f"invalid {label} manifest: revision output path")
+    prefix = ("frontend", "history", str(revision), "generated")
+    for output_path in paths:
+        path = _canonical_manifest_path(output_path, label, prefix)
+        if len(path.parts) == len(prefix):
+            raise FrontendGenerationError(f"invalid {label} manifest: revision output path")
     if (len(value.get("inputs", [])) != 2 or any(not isinstance(item, dict) or set(item) != record
             or item.get("status") != "completed" for item in value["inputs"])
             or {item["kind"] for item in value["inputs"]} != {"ui_ir", "ui_ir_validation"}):
         raise FrontendGenerationError(f"invalid {label} manifest")
+    input_prefixes = {"ui_ir": ("ui-ir", "screens"), "ui_ir_validation": ("ui-ir", "validation")}
+    for item in value["inputs"]:
+        path = _canonical_manifest_path(item["path"], label, input_prefixes[item["kind"]])
+        if len(path.parts) == len(input_prefixes[item["kind"]]):
+            raise FrontendGenerationError(f"invalid {label} manifest path")
 
 
 def _authenticate_manifest_outputs(root_fd: int, value: dict[str, Any], label: str, *, live: bool) -> None:
@@ -643,20 +661,27 @@ def _publish_transaction(root_fd: int, entries: list[dict[str, Any]]) -> None:
         for index, entry in enumerate(entries):
             if entry["existing"] == entry["content"]: continue
             backup = f"backup-{index}" if entry["identity"] is not None else None
-            action = _promote_staged(entry["staged"], entry["path"].name, transaction_fd,
-                                     entry["parent_fd"], entry["identity"], backup)
-            if action is not None: actions.append(action)
+            staged_info = os.stat(entry["staged"], dir_fd=transaction_fd, follow_symlinks=False)
+            action = {"parent_fd": entry["parent_fd"], "name": entry["path"].name,
+                      "staged_identity": (staged_info.st_dev, staged_info.st_ino), "backup": backup,
+                      "expected_destination": entry["identity"], "previous_content": entry["existing"]}
+            # Register before promotion so an exception after the OS operation cannot escape rollback.
+            actions.append(action)
+            _promote_staged(entry["staged"], entry["path"].name, transaction_fd,
+                            entry["parent_fd"], entry["identity"], backup)
         os.fsync(root_fd)
     except Exception as exc:
         if transaction_fd is not None:
             for action in reversed(actions):
                 try:
                     now = os.stat(action["name"], dir_fd=action["parent_fd"], follow_symlinks=False)
-                    if (now.st_dev, now.st_ino) == action["published"]:
+                    identity = (now.st_dev, now.st_ino)
+                    if identity == action["staged_identity"]:
                         os.unlink(action["name"], dir_fd=action["parent_fd"])
                         if action["backup"] is not None:
                             os.rename(action["backup"], action["name"], src_dir_fd=transaction_fd,
                                       dst_dir_fd=action["parent_fd"])
+                    # A different inode belongs to a racer; never unlink or replace it.
                 except FileNotFoundError:
                     if action["backup"] is not None:
                         os.rename(action["backup"], action["name"], src_dir_fd=transaction_fd,

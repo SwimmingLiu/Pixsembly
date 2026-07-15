@@ -437,6 +437,73 @@ class GenerationTests(unittest.TestCase):
                 self.assertEqual(page.read_bytes(), before_page)
                 self.assertEqual(manifest.read_bytes(), before_manifest)
 
+    def test_exception_after_completed_promotion_is_still_rolled_back(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory); source = write_validated_evidence(target)
+            module.generate(source, target, "html")
+            page = target / "index.html"; manifest = target / ".pixsembly/frontend/manifest.json"
+            before_page, before_manifest = page.read_bytes(), manifest.read_bytes()
+            original = module._promote_staged; raised = False
+
+            def promote_then_raise(*args, **kwargs):
+                nonlocal raised
+                result = original(*args, **kwargs)
+                if not raised:
+                    raised = True
+                    raise OSError("injected immediately after promotion")
+                return result
+
+            with mock.patch.object(module, "_promote_staged", side_effect=promote_then_raise):
+                with self.assertRaisesRegex(module.FrontendGenerationError, "transaction"):
+                    module.generate(source, target, "html", {"text": {"title": "rolled back"}}, overwrite=True)
+            self.assertEqual(page.read_bytes(), before_page)
+            self.assertEqual(manifest.read_bytes(), before_manifest)
+
+    def test_post_promotion_victim_replacement_is_never_touched_by_rollback(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory); source = write_validated_evidence(target)
+            module.generate(source, target, "html")
+            original = module._promote_staged; raced = False
+
+            def promote_replace_then_raise(staged_name, destination_name, transaction_fd, parent_fd,
+                                           existing_identity, backup_name):
+                nonlocal raced
+                result = original(staged_name, destination_name, transaction_fd, parent_fd,
+                                  existing_identity, backup_name)
+                if not raced:
+                    raced = True
+                    os.unlink(destination_name, dir_fd=parent_fd)
+                    victim = os.open(destination_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent_fd)
+                    try: os.write(victim, b"attacker victim")
+                    finally: os.close(victim)
+                    raise OSError("injected raced victim after promotion")
+                return result
+
+            with mock.patch.object(module, "_promote_staged", side_effect=promote_replace_then_raise):
+                with self.assertRaisesRegex(module.FrontendGenerationError, "transaction"):
+                    module.generate(source, target, "html", {"text": {"title": "raced"}}, overwrite=True)
+            self.assertEqual((target / "index.html").read_bytes(), b"attacker victim")
+            self.assertEqual(list(target.glob(".pixsembly-frontend-txn-*")), [])
+
+    def test_noncanonical_history_output_path_is_rejected_before_source_changes(self):
+        module = load_module()
+        mutations = ("/tmp/victim", "frontend/history/1/generated/../index.html",
+                     "frontend/history/1/generated\\index.html", "frontend//history/1/generated/index.html")
+        for forged in mutations:
+            with self.subTest(path=forged), tempfile.TemporaryDirectory() as directory:
+                target = Path(directory); source = write_validated_evidence(target)
+                module.generate(source, target, "html")
+                page = target / "index.html"; before = page.read_bytes()
+                for manifest_path in (target / ".pixsembly/frontend/manifest.json",
+                                      target / ".pixsembly/frontend/history/1/manifest.json"):
+                    value = json.loads(manifest_path.read_text()); value["outputs"][0]["path"] = forged
+                    manifest_path.write_text(json.dumps(value))
+                with self.assertRaisesRegex(module.FrontendGenerationError, "manifest|path"):
+                    module.generate(source, target, "html", {"text": {"title": "must not publish"}}, overwrite=True)
+                self.assertEqual(page.read_bytes(), before)
+
     def test_forged_stale_revision_is_not_archived_or_used_for_increment(self):
         module = load_module()
         with tempfile.TemporaryDirectory() as directory:

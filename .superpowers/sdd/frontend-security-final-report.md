@@ -30,3 +30,17 @@ The red tests first demonstrated that the previous implementation followed a tar
 - Post-run process inspection found no matching Aurora runner, Chrome profile, or deny-proxy process.
 
 The browser run completed normally after the deterministic security work. No browser/proxy hang or orphan process reproduced.
+
+## Final Review Follow-up
+
+Three final review findings were resolved in an additional red-green cycle:
+
+- Transaction rollback actions are now registered before promotion and contain the staged inode, expected destination inode, authenticated previous bytes, and backup location. An exception raised immediately after the OS promotion is therefore recoverable even when the promotion seam never returns to its caller. Rollback removes only the exact staged inode. If an attacker replaces the destination first, the victim is untouched; cleanup never promotes the backup over that raced inode.
+- Every Aurora owner command now runs through managed `Popen` execution in a new process session with a configurable hard timeout (`--command-timeout`, default 120 seconds). Timeout handling signals the entire process group with `SIGTERM`, waits a bounded grace period, escalates to `SIGKILL`, communicates again to close pipes, waits/reaps the leader, and records `timed_out: true` in provenance before raising. A deterministic hanging child/grandchild regression completes in under three seconds and verifies both PIDs are gone.
+- Generator history records and Aurora manifest/ledger outputs now require canonical relative POSIX paths. Absolute, empty, dot, parent traversal, non-normalized, backslash-ambiguous, and component-prefix-confusable paths are rejected before filesystem joins. Frontend generated evidence uses an exact component prefix of `frontend/history/<revision>/generated`.
+
+Follow-up verification:
+
+- Post-promotion exception, raced-victim, process-group timeout, and path-traversal focused regressions passed.
+- Frontend, Aurora, UI IR, orchestrator, and visual-fidelity focused suites passed.
+- Bounded Aurora execution at `/private/tmp/pixsembly-aurora-security-final-review3-20260715` passed with 11 skills, zero timed-out owner commands, provider accounting 2/1/1/0, and `max_iterations`; post-run inspection found no matching runner, Chrome profile, or proxy process.

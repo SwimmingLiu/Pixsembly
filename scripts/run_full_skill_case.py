@@ -9,6 +9,7 @@ import json
 import os
 import ipaddress
 import re
+import signal
 import stat
 import socketserver
 import threading
@@ -19,7 +20,7 @@ from PIL import Image
 import shutil
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,6 +37,17 @@ CHROME_SANDBOX_PROFILE = ('(version 1)(allow default)(deny network*)'
 
 def sha(path: Path) -> str:
     return "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def canonical_posix_path(value: object, label: str, prefix: tuple[str, ...] | None = None) -> PurePosixPath:
+    if not isinstance(value, str) or not value or "\\" in value:
+        raise RuntimeError(f"invalid {label} path")
+    path = PurePosixPath(value)
+    if (path.is_absolute() or path.as_posix() != value or not path.parts
+            or any(part in {"", ".", ".."} for part in path.parts)
+            or (prefix is not None and path.parts[:len(prefix)] != prefix)):
+        raise RuntimeError(f"invalid {label} path")
+    return path
 
 
 def prepare_output(path: Path) -> Path:
@@ -118,8 +130,10 @@ def audit_chrome_netlog(value: object) -> list[dict[str, object]]:
 
 
 class Workflow:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, command_timeout: float = 120.0, terminate_grace: float = 2.0):
+        if command_timeout <= 0 or terminate_grace <= 0: raise ValueError("workflow timeouts must be positive")
         self.root = root; self.sequence = 0; self.state: dict[str, str] = {}
+        self.command_timeout = command_timeout; self.terminate_grace = terminate_grace
         self.ledger = {skill: {"skill": skill, "commands": [], "artifacts": []} for skill in ("orchestration-input", *SKILLS)
         }
 
@@ -148,14 +162,30 @@ class Workflow:
                 cwd: Path | None = None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         command = [str(item) for item in argv]
         process_env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(ROOT / "tests/fakes"), *sys.path]), **(env or {})}
-        result = subprocess.run(command, cwd=cwd, env=process_env, text=True, capture_output=True)
+        process = subprocess.Popen(command, cwd=cwd, env=process_env, text=True, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, start_new_session=True)
+        timed_out = False
+        try:
+            stdout, stderr = process.communicate(timeout=self.command_timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            try: os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError: pass
+            try: stdout, stderr = process.communicate(timeout=self.terminate_grace)
+            except subprocess.TimeoutExpired:
+                try: os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError: pass
+                stdout, stderr = process.communicate()
+        result = subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
         logged = list(command)
         if "--api-key" in logged: logged[logged.index("--api-key") + 1] = "******"
         forced = {path.relative_to(self.root).as_posix() for path in (force_snapshot or [])}
         produced = self.snapshot_paths(expected, forced)
-        self.ledger[skill]["commands"].append({"argv": logged, "exit_code": result.returncode, "produced": produced,
+        self.ledger[skill]["commands"].append({"argv": logged, "exit_code": result.returncode, "timed_out": timed_out,
+                                                "produced": produced,
                                                 "stdout_sha256": hashlib.sha256(result.stdout.encode()).hexdigest(),
                                                 "stderr_sha256": hashlib.sha256(result.stderr.encode()).hexdigest()})
+        if timed_out: raise RuntimeError(f"command timed out after {self.command_timeout:g}s: {logged!r}")
         if result.returncode: raise RuntimeError(f"command failed: {command!r}: {result.stderr}")
         return result
 
@@ -221,14 +251,20 @@ def validate_case_report(root: Path, report: dict[str, object]) -> int:
     for entry in ledger:
         if not isinstance(entry, dict): raise RuntimeError("invalid ledger entry")
         for command in entry.get("commands", []):
+            if not isinstance(command, dict): raise RuntimeError("invalid ledger command")
             if command.get("exit_code") != 0: raise RuntimeError("failed owner command in ledger")
             for produced in command.get("produced", []):
+                if not isinstance(produced, dict): raise RuntimeError("invalid produced ledger output")
+                canonical_posix_path(produced.get("path"), "produced ledger output")
+                canonical_posix_path(produced.get("snapshot_path"), "produced ledger snapshot", (".pixsembly-audit",))
                 if entry.get("skill") != "orchestration-input" and produced.get("path") in forbidden:
                     raise RuntimeError("orchestration input attributed to specialist")
                 snapshot = root / produced["snapshot_path"]
                 if not snapshot.is_file() or sha(snapshot) != produced.get("snapshot_checksum"):
                     raise RuntimeError("invalid command snapshot")
         for artifact in entry.get("artifacts", []):
+            if not isinstance(artifact, dict): raise RuntimeError("invalid ledger artifact")
+            canonical_posix_path(artifact.get("path"), "ledger artifact")
             path = root / artifact["path"]
             if not path.is_file() or sha(path) != artifact.get("checksum"): raise RuntimeError("invalid ledger artifact")
     expected_provider = {"provider_calls_total": 2, "asset_provider_calls": 1,
@@ -247,6 +283,7 @@ def validate_case_report(root: Path, report: dict[str, object]) -> int:
         except ValueError as exc: raise RuntimeError("invalid stage manifest") from exc
         for item in manifest.get("outputs", []):
             if not isinstance(item, dict) or "path" not in item: continue
+            canonical_posix_path(item["path"], "manifest output")
             path = root / ".pixsembly" / item["path"]
             if not path.is_file(): raise RuntimeError("manifest output missing")
             checksum = item.get("checksum", item.get("sha256")); digest = sha(path)
@@ -288,10 +325,15 @@ def validate_case_report(root: Path, report: dict[str, object]) -> int:
                        or item.get("kind") != "frontend_source" or item.get("status") != "completed"
                        for item in outputs)):
             raise RuntimeError("invalid snapshotted frontend history manifest")
-        frontend_paths = [".pixsembly/" + item["path"] for item in outputs]
+        declared_prefix = ("frontend", "history", str(revision), "generated")
+        frontend_paths = []
+        for item in outputs:
+            path = canonical_posix_path(item["path"], "frontend history output", declared_prefix)
+            if len(path.parts) == len(declared_prefix):
+                raise RuntimeError("invalid snapshotted frontend history output paths")
+            frontend_paths.append(".pixsembly/" + item["path"])
         prefix = f".pixsembly/frontend/history/{revision}/generated/"
-        if (len(frontend_paths) != len(set(frontend_paths))
-                or any(not path.startswith(prefix) or path == prefix for path in frontend_paths)):
+        if len(frontend_paths) != len(set(frontend_paths)):
             raise RuntimeError("invalid snapshotted frontend history output paths")
         snapshots = {item["path"]: item for item in produced_items if isinstance(item, dict)
                      and item.get("path", "").startswith(prefix)}
@@ -318,8 +360,9 @@ def validate_case_report(root: Path, report: dict[str, object]) -> int:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__); parser.add_argument("--output", type=Path, required=True); args = parser.parse_args()
-    out = prepare_output(args.output); flow = Workflow(out); py = sys.executable
+    parser = argparse.ArgumentParser(description=__doc__); parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--command-timeout", type=float, default=120.0); args = parser.parse_args()
+    out = prepare_output(args.output); flow = Workflow(out, command_timeout=args.command_timeout); py = sys.executable
     requirement = out / "requirement.json"; candidates = out / "candidates.json"
     shutil.copyfile(CASE / "requirement.json", requirement); shutil.copyfile(CASE / "candidates.json", candidates)
     flow.orchestration([out / SENTINEL, requirement, candidates])
