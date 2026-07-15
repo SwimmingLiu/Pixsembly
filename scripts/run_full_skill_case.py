@@ -242,7 +242,9 @@ def validate_case_report(root: Path, report: dict[str, object]) -> int:
     contract_spec = importlib.util.spec_from_file_location("case_contracts", ROOT / "scripts/pixsembly_contracts.py")
     contracts = importlib.util.module_from_spec(contract_spec); assert contract_spec.loader is not None; contract_spec.loader.exec_module(contracts)
     for manifest_path in root.glob(".pixsembly/*/manifest.json"):
-        manifest = json.loads(manifest_path.read_text()); contracts.validate_manifest(manifest)
+        manifest = json.loads(manifest_path.read_text())
+        try: contracts.validate_manifest(manifest)
+        except ValueError as exc: raise RuntimeError("invalid stage manifest") from exc
         for item in manifest.get("outputs", []):
             if not isinstance(item, dict) or "path" not in item: continue
             path = root / ".pixsembly" / item["path"]
@@ -253,19 +255,54 @@ def validate_case_report(root: Path, report: dict[str, object]) -> int:
     if not json.loads((root / ".pixsembly/ui-ir/validation/home.json").read_text()).get("valid"):
         raise RuntimeError("UI validation invariant failed")
     frontend_entry = next(entry for entry in ledger if entry.get("skill") == "generating-frontend")
-    for command in frontend_entry["commands"]:
+    seen_revisions: set[int] = set()
+    for expected_revision, command in enumerate(frontend_entry["commands"], 1):
+        produced_items = command.get("produced")
+        if not isinstance(produced_items, list): raise RuntimeError("invalid frontend command snapshots")
+        produced_paths = [item.get("path") for item in produced_items if isinstance(item, dict)]
+        if len(produced_paths) != len(set(produced_paths)):
+            raise RuntimeError("duplicate frontend command snapshot path")
         manifests = [item for item in command["produced"]
                      if re.fullmatch(r"\.pixsembly/frontend/history/\d+/manifest\.json", item["path"])]
         if len(manifests) != 1: raise RuntimeError("frontend revision manifest was not snapshotted immediately")
         manifest_item = manifests[0]
         manifest = json.loads((root / manifest_item["snapshot_path"]).read_text())
         revision = manifest["revision"]
-        if manifest_item.get("revision") != revision:
+        if revision != expected_revision or revision in seen_revisions:
+            raise RuntimeError("frontend history revisions are not exact and contiguous")
+        seen_revisions.add(revision)
+        if (manifest_item.get("revision") != revision
+                or manifest_item.get("path") != f".pixsembly/frontend/history/{revision}/manifest.json"):
             raise RuntimeError("frontend revision snapshot metadata mismatch")
-        frontend_paths = {".pixsembly/" + item["path"] for item in manifest["outputs"]}
-        snapshots = {item["path"] for item in command["produced"]
-                     if item["path"].startswith(f".pixsembly/frontend/history/{revision}/generated/")}
-        if snapshots != frontend_paths: raise RuntimeError("frontend manifest outputs were not snapshotted immediately")
+        try: contracts.validate_manifest(manifest)
+        except ValueError as exc: raise RuntimeError("invalid snapshotted frontend history manifest") from exc
+        envelope = {"schema_version", "stage", "status", "mode", "revision", "inputs", "outputs",
+                    "approval", "errors", "created_by"}
+        output_keys = {"kind", "status", "path", "checksum"}
+        outputs = manifest.get("outputs")
+        if (set(manifest) != envelope or manifest.get("schema_version") != "1.0"
+                or manifest.get("stage") != "frontend" or manifest.get("status") != "completed"
+                or manifest.get("created_by") != "generating-frontend" or manifest.get("errors") != []
+                or not isinstance(outputs, list) or not outputs
+                or any(not isinstance(item, dict) or set(item) != output_keys
+                       or item.get("kind") != "frontend_source" or item.get("status") != "completed"
+                       for item in outputs)):
+            raise RuntimeError("invalid snapshotted frontend history manifest")
+        frontend_paths = [".pixsembly/" + item["path"] for item in outputs]
+        prefix = f".pixsembly/frontend/history/{revision}/generated/"
+        if (len(frontend_paths) != len(set(frontend_paths))
+                or any(not path.startswith(prefix) or path == prefix for path in frontend_paths)):
+            raise RuntimeError("invalid snapshotted frontend history output paths")
+        snapshots = {item["path"]: item for item in produced_items if isinstance(item, dict)
+                     and item.get("path", "").startswith(prefix)}
+        if set(snapshots) != set(frontend_paths):
+            raise RuntimeError("frontend manifest outputs were not snapshotted immediately")
+        for output, declared_path in zip(outputs, frontend_paths):
+            snapshot_item = snapshots[declared_path]
+            snapshot = root / snapshot_item["snapshot_path"]
+            if (snapshot_item.get("snapshot_checksum") != output["checksum"]
+                    or sha(snapshot) != output["checksum"]):
+                raise RuntimeError("frontend manifest output checksum is not bound to command snapshot")
     prepared = Image.open(root / ".pixsembly/assets/prepared/home/aurora-hero.png").convert("RGBA")
     pixels = list(prepared.get_flattened_data())
     if min(pixel[3] for pixel in pixels) != 0 or not any(pixel[:3] == (0, 255, 0) and pixel[3] == 255 for pixel in pixels):

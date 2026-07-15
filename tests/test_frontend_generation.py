@@ -117,6 +117,36 @@ class StackSelectionTests(unittest.TestCase):
 
 
 class GenerationTests(unittest.TestCase):
+    def test_generate_rejects_symlinked_target_ancestor_without_touching_victim(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as victim_directory:
+            parent = Path(directory); real = parent / "real"; real.mkdir()
+            victim = Path(victim_directory); link = parent / "link"; link.symlink_to(victim, target_is_directory=True)
+            source = write_validated_evidence(victim)
+            with self.assertRaisesRegex(module.FrontendGenerationError, "symlink|trusted target"):
+                module.generate(link / source.relative_to(victim), link, "html")
+            self.assertFalse((victim / "index.html").exists())
+
+    def test_target_ancestor_swap_keeps_all_publication_out_of_victim(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as directory:
+            parent = Path(directory).resolve(); safe = parent / "safe"; safe.mkdir()
+            source = write_validated_evidence(safe)
+            moved = parent / "moved"; victim = parent / "victim"; victim.mkdir()
+            real_open = module.os.open; swapped = False
+
+            def racing_open(path, flags, *args, **kwargs):
+                nonlocal swapped
+                fd = real_open(path, flags, *args, **kwargs)
+                if path == "safe" and kwargs.get("dir_fd") is not None and not swapped:
+                    safe.rename(moved); safe.symlink_to(victim, target_is_directory=True); swapped = True
+                return fd
+
+            with mock.patch.object(module.os, "open", side_effect=racing_open):
+                module.generate(source, safe, "html")
+            self.assertEqual(list(victim.iterdir()), [])
+            self.assertTrue((moved / "index.html").is_file())
+
     def test_owner_publication_rejects_symlinked_frontend_parent_without_external_write(self):
         module = load_module()
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as outside_directory:
@@ -346,7 +376,68 @@ class GenerationTests(unittest.TestCase):
                 module.generate(source, target, "html", {"text": {"title": "must not publish"}})
             self.assertEqual(page.read_bytes(), original)
 
-    def test_regeneration_archives_the_stale_revision_before_incrementing(self):
+    def test_missing_or_forged_history_blocks_source_changes(self):
+        module = load_module()
+        for mutation in ("missing", "forged manifest", "forged generated"):
+            with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as directory:
+                target = Path(directory); source = write_validated_evidence(target)
+                module.generate(source, target, "html")
+                module.generate(source, target, "html", {"text": {"title": "second"}}, overwrite=True)
+                page = target / "index.html"; before = page.read_bytes()
+                history = target / ".pixsembly/frontend/history/1"
+                if mutation == "missing":
+                    (history / "manifest.json").unlink()
+                elif mutation == "forged manifest":
+                    value = json.loads((history / "manifest.json").read_text())
+                    value["revision"] = 2
+                    (history / "manifest.json").write_text(json.dumps(value))
+                else:
+                    (history / "generated/index.html").write_text("forged")
+                with self.assertRaisesRegex(module.FrontendGenerationError, "history"):
+                    module.generate(source, target, "html", {"text": {"title": "must not publish"}}, overwrite=True)
+                self.assertEqual(page.read_bytes(), before)
+
+    def test_current_manifest_checksum_authentication_precedes_source_changes(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory); source = write_validated_evidence(target)
+            module.generate(source, target, "html")
+            page = target / "index.html"; before = page.read_bytes()
+            manifest_path = target / ".pixsembly/frontend/manifest.json"
+            manifest = json.loads(manifest_path.read_text())
+            manifest["outputs"][0]["checksum"] = "sha256:" + "0" * 64
+            manifest_path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(module.FrontendGenerationError, "current frontend|checksum"):
+                module.generate(source, target, "html", {"text": {"title": "must not publish"}}, overwrite=True)
+            self.assertEqual(page.read_bytes(), before)
+
+    def test_archive_evidence_and_manifest_failures_roll_back_live_state(self):
+        module = load_module()
+        for stage, failure_call, remove_archive in (("evidence", 3, False), ("archive", 5, True),
+                                                    ("revision manifest", 5, False), ("current manifest", 6, False)):
+            with self.subTest(stage=stage), tempfile.TemporaryDirectory() as directory:
+                target = Path(directory); source = write_validated_evidence(target)
+                module.generate(source, target, "html")
+                if remove_archive:
+                    (target / ".pixsembly/frontend/history/1/manifest.json").unlink()
+                page = target / "index.html"; manifest = target / ".pixsembly/frontend/manifest.json"
+                before_page, before_manifest = page.read_bytes(), manifest.read_bytes()
+                original = module._promote_staged; calls = 0
+
+                def fail_after_source(*args, **kwargs):
+                    nonlocal calls
+                    calls += 1
+                    if calls == failure_call:
+                        raise OSError(f"injected {stage} publication failure")
+                    return original(*args, **kwargs)
+
+                with mock.patch.object(module, "_promote_staged", side_effect=fail_after_source):
+                    with self.assertRaisesRegex(module.FrontendGenerationError, "transaction"):
+                        module.generate(source, target, "html", {"text": {"title": "rolled back"}}, overwrite=True)
+                self.assertEqual(page.read_bytes(), before_page)
+                self.assertEqual(manifest.read_bytes(), before_manifest)
+
+    def test_forged_stale_revision_is_not_archived_or_used_for_increment(self):
         module = load_module()
         with tempfile.TemporaryDirectory() as directory:
             target = Path(directory); source = write_validated_evidence(target)
@@ -356,13 +447,11 @@ class GenerationTests(unittest.TestCase):
             stale["status"] = "stale"; stale["revision"] = 2
             manifest_path.write_text(json.dumps(stale, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
-            module.generate(source, target, "html")
-
-            current = json.loads(manifest_path.read_text())
-            archived = json.loads((target / ".pixsembly/frontend/history/2/manifest.json").read_text())
-            self.assertEqual(current["revision"], 3)
-            self.assertEqual(archived, stale)
-            self.assertEqual(archived["status"], "stale")
+            page = target / "index.html"; before = page.read_bytes()
+            with self.assertRaisesRegex(module.FrontendGenerationError, "existing frontend"):
+                module.generate(source, target, "html")
+            self.assertFalse((target / ".pixsembly/frontend/history/2/manifest.json").exists())
+            self.assertEqual(page.read_bytes(), before)
 
 
 if __name__ == "__main__":

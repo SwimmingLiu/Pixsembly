@@ -189,6 +189,26 @@ class FullSkillCaseTests(unittest.TestCase):
             broken = json.loads(json.dumps(report)); broken["provider_accounting"]["provider_calls_total"] = 3
             with self.assertRaises(RuntimeError): runner.validate_case_report(output, broken)
             self.assertNotEqual(broken["status"], "passed")
+            first_command = frontend_ledger["commands"][0]
+            manifest_item = next(item for item in first_command["produced"]
+                if item["path"] == ".pixsembly/frontend/history/1/manifest.json")
+            snapshot_path = output / manifest_item["snapshot_path"]
+            original_snapshot = snapshot_path.read_bytes()
+            for mutation in ("malformed", "forged checksum"):
+                with self.subTest(frontend_history_mutation=mutation):
+                    mutated_report = json.loads(json.dumps(report))
+                    mutated_frontend = next(entry for entry in mutated_report["ledger"]
+                        if entry["skill"] == "generating-frontend")
+                    mutated_item = next(item for item in mutated_frontend["commands"][0]["produced"]
+                        if item["path"] == ".pixsembly/frontend/history/1/manifest.json")
+                    value = json.loads(original_snapshot)
+                    if mutation == "malformed": value["unexpected"] = True
+                    else: value["outputs"][0]["checksum"] = "sha256:" + "0" * 64
+                    snapshot_path.write_text(json.dumps(value))
+                    mutated_item["snapshot_checksum"] = "sha256:" + hashlib.sha256(snapshot_path.read_bytes()).hexdigest()
+                    with self.assertRaises(RuntimeError): runner.validate_case_report(output, mutated_report)
+                    self.assertEqual(mutated_report["status"], "failed")
+                    snapshot_path.write_bytes(original_snapshot)
             self.assertEqual(json.loads((output / ".pixsembly/design/manifest.json").read_text())["approval"]["approved_by"], "user")
             self.assertEqual(json.loads((output / ".pixsembly/assets/manifest.json").read_text())["approval"]["approved_by"], "automation")
             contract_spec = importlib.util.spec_from_file_location("case_contracts", ROOT / "scripts/pixsembly_contracts.py")

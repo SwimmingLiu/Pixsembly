@@ -215,6 +215,121 @@ def _write_report(target: Path, report: dict[str, Any]) -> None:
                         (json.dumps(report, indent=2, sort_keys=True) + "\n").encode(), json_owner=True)
 
 
+DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0)
+FILE_FLAGS = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+
+
+def _lexical_absolute(path: Path) -> Path:
+    lexical = Path(os.path.abspath(os.path.expanduser(path)))
+    # tempfile returns /var/... on macOS although /var is a fixed root-owned platform alias.
+    if lexical.parts[1:2] == ("var",) and Path("/var").is_symlink():
+        info = os.lstat("/var")
+        if info.st_uid != 0 or os.readlink("/var") != "private/var":
+            raise FrontendGenerationError("unsafe symlink ancestor: /var")
+        lexical = Path("/private/var", *lexical.parts[2:])
+    return lexical
+
+
+def _open_trusted_root(path: Path) -> tuple[Path, int]:
+    """Open an absolute directory one lexical component at a time without following links."""
+    lexical = _lexical_absolute(path)
+    current = os.open("/", DIRECTORY_FLAGS)
+    try:
+        for component in lexical.parts[1:]:
+            following = os.open(component, DIRECTORY_FLAGS, dir_fd=current)
+            os.close(current); current = following
+        return lexical, current
+    except OSError as exc:
+        os.close(current)
+        raise FrontendGenerationError(f"unsafe symlink or missing trusted target: {lexical}") from exc
+
+
+def _relative_path(relative: Path) -> Path:
+    relative = Path(relative)
+    if relative.is_absolute() or not relative.parts or ".." in relative.parts or "." in relative.parts:
+        raise FrontendGenerationError("unsafe output path")
+    return relative
+
+
+def _open_parent(root_fd: int, relative: Path, *, create: bool = False) -> tuple[int, list[int]]:
+    relative = _relative_path(relative); opened: list[int] = []
+    current = os.dup(root_fd); opened.append(current)
+    try:
+        for component in relative.parts[:-1]:
+            if create:
+                try: os.mkdir(component, 0o755, dir_fd=current)
+                except FileExistsError: pass
+            following = os.open(component, DIRECTORY_FLAGS, dir_fd=current)
+            opened.append(following); current = following
+        return current, opened
+    except OSError as exc:
+        for descriptor in reversed(opened): os.close(descriptor)
+        raise FrontendGenerationError(f"missing or unsafe path: {relative}") from exc
+
+
+def _read_details_at(root_fd: int, relative: Path, *, label: str = "validation evidence") -> tuple[bytes, tuple[int, int]]:
+    relative = _relative_path(relative); parent, opened = _open_parent(root_fd, relative)
+    try:
+        fd = os.open(relative.name, FILE_FLAGS, dir_fd=parent)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise FrontendGenerationError(f"{label} is not regular: {relative}")
+            return b"".join(iter(lambda: os.read(fd, 1024 * 1024), b"")), (info.st_dev, info.st_ino)
+        finally: os.close(fd)
+    except OSError as exc:
+        raise FrontendGenerationError(f"missing or unsafe {label}: {relative}") from exc
+    finally:
+        for descriptor in reversed(opened): os.close(descriptor)
+
+
+def _read_at(root_fd: int, relative: Path, *, label: str = "validation evidence") -> bytes:
+    return _read_details_at(root_fd, relative, label=label)[0]
+
+
+def _try_read_at(root_fd: int, relative: Path, *, label: str = "output") -> bytes | None:
+    try: return _read_at(root_fd, relative, label=label)
+    except FrontendGenerationError as exc:
+        if isinstance(exc.__cause__, FileNotFoundError): return None
+        parent = None; opened: list[int] = []
+        try:
+            parent, opened = _open_parent(root_fd, relative)
+            os.stat(Path(relative).name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+        except FrontendGenerationError:
+            raise exc
+        finally:
+            for descriptor in reversed(opened): os.close(descriptor)
+        raise exc
+
+
+def _package_dependencies_at(root_fd: int) -> set[str]:
+    payload = _try_read_at(root_fd, Path("package.json"), label="package.json")
+    if payload is None: return set()
+    try: value = json.loads(payload)
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        raise FrontendGenerationError(f"invalid package.json: {exc}") from exc
+    names: set[str] = set()
+    for field in ("dependencies", "devDependencies", "peerDependencies"):
+        dependencies = value.get(field, {})
+        if isinstance(dependencies, dict): names.update(dependencies)
+    return names
+
+
+def _select_adapter_at(root_fd: int, explicit: str | None) -> str:
+    if explicit:
+        value = explicit.lower()
+        if value not in ADAPTERS: raise FrontendGenerationError(f"unsupported adapter: {explicit}")
+        return value
+    dependencies = _package_dependencies_at(root_fd)
+    detected = {name for name in ("react", "vue") if name in dependencies}
+    if len(detected) == 1: return detected.pop()
+    if len(detected) == 2: raise FrontendGenerationError("ambiguous project stack: both React and Vue are present")
+    if os.listdir(root_fd): raise FrontendGenerationError("cannot use HTML fallback for a non-empty target")
+    return "html"
+
+
 def _atomic_owned_write(root: Path, relative: Path, content: bytes, *, header: str = "", json_owner: bool = False,
                         authorized_overwrite: bool = False, immutable: bool = False) -> None:
     if relative.is_absolute() or ".." in relative.parts: raise FrontendGenerationError("unsafe output path")
@@ -330,43 +445,99 @@ def _validate_lifecycle_manifest(value: Any, label: str) -> None:
         raise FrontendGenerationError(f"invalid {label} manifest") from exc
 
 
-def _validated_existing_frontend_manifest(root: Path) -> tuple[dict[str, Any] | None, bytes | None]:
+def _strict_frontend_manifest(value: Any, revision: int, label: str) -> None:
+    _validate_lifecycle_manifest(value, label)
+    envelope = {"schema_version", "stage", "status", "mode", "revision", "inputs", "outputs",
+                "approval", "errors", "created_by"}
+    record = {"kind", "status", "path", "checksum"}
+    if (not isinstance(value, dict) or set(value) != envelope or value.get("schema_version") != "1.0"
+            or value.get("stage") != "frontend" or value.get("created_by") != "generating-frontend"
+            or value.get("revision") != revision or isinstance(revision, bool) or revision < 1
+            or value.get("status") not in {"completed", "stale"} or value.get("errors") != []
+            or not isinstance(value.get("outputs"), list) or not value["outputs"]
+            or any(not isinstance(item, dict) or set(item) != record or item.get("kind") != "frontend_source"
+                   or item.get("status") != "completed" for item in value["outputs"])):
+        raise FrontendGenerationError(f"invalid {label} manifest")
+    paths = [item["path"] for item in value["outputs"]]
+    if len(paths) != len(set(paths)):
+        raise FrontendGenerationError(f"invalid {label} manifest: duplicate outputs")
+    prefix = f"frontend/history/{revision}/generated/"
+    if any(not path.startswith(prefix) or path == prefix or ".." in Path(path).parts for path in paths):
+        raise FrontendGenerationError(f"invalid {label} manifest: revision output path")
+    if (len(value.get("inputs", [])) != 2 or any(not isinstance(item, dict) or set(item) != record
+            or item.get("status") != "completed" for item in value["inputs"])
+            or {item["kind"] for item in value["inputs"]} != {"ui_ir", "ui_ir_validation"}):
+        raise FrontendGenerationError(f"invalid {label} manifest")
+
+
+def _authenticate_manifest_outputs(root_fd: int, value: dict[str, Any], label: str, *, live: bool) -> None:
+    revision = value["revision"]; prefix = f"frontend/history/{revision}/generated/"
+    for item in value["outputs"]:
+        evidence = _read_at(root_fd, Path(".pixsembly") / item["path"], label=f"{label} generated evidence")
+        if _checksum(evidence) != item["checksum"]:
+            raise FrontendGenerationError(f"{label} history output checksum mismatch")
+        if live:
+            source = _read_at(root_fd, Path(item["path"].removeprefix(prefix)), label="current frontend source")
+            if source != evidence:
+                raise FrontendGenerationError("current frontend source checksum mismatch")
+
+
+def _validated_existing_frontend_manifest(root: Path | None = None, *, root_fd: int | None = None) -> tuple[dict[str, Any] | None, bytes | None]:
+    owned_fd = False
+    if root_fd is None:
+        if root is None: raise TypeError("root is required")
+        _, root_fd = _open_trusted_root(root); owned_fd = True
+    assert root_fd is not None
     relative = Path(".pixsembly/frontend/manifest.json")
-    if not os.path.lexists(root / relative):
+    content = _try_read_at(root_fd, relative, label="existing frontend manifest")
+    if content is None:
+        if owned_fd: os.close(root_fd)
         return None, None
-    content = _read_canonical(root.resolve(), relative)
     try:
         value = json.loads(content)
     except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise FrontendGenerationError("invalid existing frontend manifest") from exc
-    _validate_lifecycle_manifest(value, "existing frontend")
-    if (value.get("schema_version") != "1.0" or value.get("stage") != "frontend"
-            or value.get("created_by") != "generating-frontend" or value.get("revision") < 1):
-        raise FrontendGenerationError("invalid existing frontend manifest")
-    input_keys = {"kind", "status", "path", "checksum"}
-    if (len(value["inputs"]) != 2 or any(not isinstance(item, dict) or set(item) != input_keys
-            or item.get("status") != "completed" for item in value["inputs"])
-            or {item["kind"] for item in value["inputs"]} != {"ui_ir", "ui_ir_validation"}):
-        raise FrontendGenerationError("invalid existing frontend manifest")
-    if (not value["outputs"] or any(not isinstance(item, dict) or set(item) != input_keys
-            or item.get("kind") != "frontend_source" or item.get("status") != "completed"
-            for item in value["outputs"])):
-        raise FrontendGenerationError("invalid existing frontend manifest")
-    return value, content
+    try:
+        revision = value.get("revision") if isinstance(value, dict) else None
+        if not isinstance(revision, int) or isinstance(revision, bool):
+            raise FrontendGenerationError("invalid existing frontend manifest")
+        _strict_frontend_manifest(value, revision, "existing frontend")
+        for item in value["inputs"]:
+            live_input = _read_at(root_fd, Path(".pixsembly") / item["path"], label="current frontend input")
+            if _checksum(live_input) != item["checksum"]:
+                raise FrontendGenerationError("current frontend input checksum mismatch")
+        for old_revision in range(1, revision):
+            history_path = Path(f".pixsembly/frontend/history/{old_revision}/manifest.json")
+            history_payload = _read_at(root_fd, history_path, label="frontend history manifest")
+            try: history = json.loads(history_payload)
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+                raise FrontendGenerationError("invalid frontend history manifest") from exc
+            _strict_frontend_manifest(history, old_revision, "frontend history")
+            _authenticate_manifest_outputs(root_fd, history, "frontend", live=False)
+        _authenticate_manifest_outputs(root_fd, value, "current frontend", live=True)
+        archived = _try_read_at(root_fd, Path(f".pixsembly/frontend/history/{revision}/manifest.json"),
+                                label="current frontend history manifest")
+        if archived is not None and archived != content:
+            raise FrontendGenerationError("conflicting current frontend history manifest")
+        return value, content
+    finally:
+        if owned_fd: os.close(root_fd)
 
 
-def _validated_ir(root: Path, requested: Path) -> tuple[dict[str, Any], list[dict[str, Any]], str]:
-    lexical_root = Path(os.path.abspath(root))
-    try: relative = Path(os.path.abspath(requested)).relative_to(lexical_root)
+def _validated_ir(root: Path, requested: Path, *, root_fd: int | None = None) -> tuple[dict[str, Any], list[dict[str, Any]], str]:
+    owned_fd = False
+    if root_fd is None:
+        lexical_root, root_fd = _open_trusted_root(root); owned_fd = True
+    else: lexical_root = _lexical_absolute(root)
+    try: relative = _lexical_absolute(requested).relative_to(lexical_root)
     except ValueError as exc: raise FrontendGenerationError("UI IR must be canonical validation input") from exc
     if len(relative.parts) != 4 or relative.parts[:3] != (".pixsembly", "ui-ir", "screens") or relative.suffix != ".json":
         raise FrontendGenerationError("UI IR must be canonical validation input")
-    root = root.resolve()
     screen_id = relative.stem
-    ir_bytes = _read_canonical(root, relative)
+    ir_bytes = _read_at(root_fd, relative)
     report_relative = Path(f".pixsembly/ui-ir/validation/{screen_id}.json")
     manifest_relative = Path(".pixsembly/ui-ir/manifest.json")
-    report_bytes = _read_canonical(root, report_relative); manifest_bytes = _read_canonical(root, manifest_relative)
+    report_bytes = _read_at(root_fd, report_relative); manifest_bytes = _read_at(root_fd, manifest_relative)
     try: ir = json.loads(ir_bytes); report = json.loads(report_bytes); manifest = json.loads(manifest_bytes)
     except (json.JSONDecodeError, UnicodeDecodeError) as exc: raise FrontendGenerationError("invalid validation evidence JSON") from exc
     expected_report_keys = {"schema_version", "screen_id", "valid", "source_path", "source_checksum", "errors"}
@@ -390,41 +561,185 @@ def _validated_ir(root: Path, requested: Path) -> tuple[dict[str, Any], list[dic
     if actual != expected: raise FrontendGenerationError("mismatched UI IR validation manifest")
     inputs = [{"kind": kind, "status": "completed", "path": path, "checksum": checksum}
               for kind, path, checksum in sorted(expected)]
+    if owned_fd: os.close(root_fd)
     return ir, inputs, manifest["mode"]
+
+
+def _promote_staged(staged_name: str, destination_name: str, transaction_fd: int, parent_fd: int,
+                    existing_identity: tuple[int, int] | None, backup_name: str | None) -> dict[str, Any] | None:
+    """Promote one staged file; this narrow seam supports deterministic failure injection."""
+    try:
+        now = os.stat(destination_name, dir_fd=parent_fd, follow_symlinks=False)
+        identity = (now.st_dev, now.st_ino)
+    except FileNotFoundError: identity = None
+    if identity != existing_identity:
+        raise FrontendGenerationError("output destination changed during transaction")
+    staged_info = os.stat(staged_name, dir_fd=transaction_fd, follow_symlinks=False)
+    staged_identity = (staged_info.st_dev, staged_info.st_ino)
+    if backup_name is not None:
+        os.rename(destination_name, backup_name, src_dir_fd=parent_fd, dst_dir_fd=transaction_fd)
+    try:
+        os.link(staged_name, destination_name, src_dir_fd=transaction_fd, dst_dir_fd=parent_fd, follow_symlinks=False)
+        info = os.stat(destination_name, dir_fd=parent_fd, follow_symlinks=False)
+        if (info.st_dev, info.st_ino) != staged_identity:
+            raise FrontendGenerationError("published output identity mismatch")
+    except Exception:
+        try:
+            published = os.stat(destination_name, dir_fd=parent_fd, follow_symlinks=False)
+            if (published.st_dev, published.st_ino) == staged_identity:
+                os.unlink(destination_name, dir_fd=parent_fd)
+        except FileNotFoundError: pass
+        if backup_name is not None:
+            os.rename(backup_name, destination_name, src_dir_fd=transaction_fd, dst_dir_fd=parent_fd)
+        raise
+    return {"parent_fd": parent_fd, "name": destination_name, "published": staged_identity,
+            "backup": backup_name}
+
+
+def _publish_transaction(root_fd: int, entries: list[dict[str, Any]]) -> None:
+    transaction_name = f".pixsembly-frontend-txn-{secrets.token_hex(8)}"
+    transaction_fd = None; opened_parents: list[list[int]] = []; actions: list[dict[str, Any]] = []
+    try:
+        os.mkdir(transaction_name, 0o700, dir_fd=root_fd)
+        transaction_fd = os.open(transaction_name, DIRECTORY_FLAGS, dir_fd=root_fd)
+        for index, entry in enumerate(entries):
+            staged = f"stage-{index}"
+            fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+                         0o600, dir_fd=transaction_fd)
+            try:
+                view = memoryview(entry["content"])
+                while view: view = view[os.write(fd, view):]
+                os.fsync(fd)
+            finally: os.close(fd)
+            entry["staged"] = staged
+        # Preflight every destination before the first live source mutation.
+        for index, entry in enumerate(entries):
+            parent, opened = _open_parent(root_fd, entry["path"], create=True); opened_parents.append(opened)
+            entry["parent_fd"] = parent
+            try:
+                existing_fd = os.open(entry["path"].name, FILE_FLAGS, dir_fd=parent)
+            except FileNotFoundError:
+                entry["identity"] = None; entry["existing"] = None
+            else:
+                try:
+                    info = os.fstat(existing_fd)
+                    if not stat.S_ISREG(info.st_mode): raise FrontendGenerationError("owned output is not regular")
+                    old = b"".join(iter(lambda: os.read(existing_fd, 1024 * 1024), b""))
+                    entry["identity"] = (info.st_dev, info.st_ino); entry["existing"] = old
+                finally: os.close(existing_fd)
+            old = entry["existing"]
+            if "expected_existing" in entry and (old != entry["expected_existing"]
+                    or entry["identity"] != entry.get("expected_identity")):
+                raise FrontendGenerationError("authenticated output changed before publication")
+            if entry.get("immutable") and old is not None and old != entry["content"]:
+                raise FrontendGenerationError("refusing conflicting immutable frontend history")
+            if old is not None and old != entry["content"] and not entry.get("immutable"):
+                owned = bool(entry.get("header") and old.startswith(entry["header"].encode()))
+                if entry.get("json_owner"):
+                    try: owned = json.loads(old).get("created_by") == "generating-frontend"
+                    except (json.JSONDecodeError, UnicodeDecodeError, AttributeError): pass
+                if not owned and not entry.get("authorized_overwrite"):
+                    raise FrontendGenerationError("refusing to overwrite unowned file")
+        for index, entry in enumerate(entries):
+            if entry["existing"] == entry["content"]: continue
+            backup = f"backup-{index}" if entry["identity"] is not None else None
+            action = _promote_staged(entry["staged"], entry["path"].name, transaction_fd,
+                                     entry["parent_fd"], entry["identity"], backup)
+            if action is not None: actions.append(action)
+        os.fsync(root_fd)
+    except Exception as exc:
+        if transaction_fd is not None:
+            for action in reversed(actions):
+                try:
+                    now = os.stat(action["name"], dir_fd=action["parent_fd"], follow_symlinks=False)
+                    if (now.st_dev, now.st_ino) == action["published"]:
+                        os.unlink(action["name"], dir_fd=action["parent_fd"])
+                        if action["backup"] is not None:
+                            os.rename(action["backup"], action["name"], src_dir_fd=transaction_fd,
+                                      dst_dir_fd=action["parent_fd"])
+                except FileNotFoundError:
+                    if action["backup"] is not None:
+                        os.rename(action["backup"], action["name"], src_dir_fd=transaction_fd,
+                                  dst_dir_fd=action["parent_fd"])
+                except OSError: pass
+        if isinstance(exc, FrontendGenerationError): raise
+        raise FrontendGenerationError(f"frontend publication transaction failed: {exc}") from exc
+    finally:
+        for opened in reversed(opened_parents):
+            for descriptor in reversed(opened): os.close(descriptor)
+        if transaction_fd is not None:
+            for name in os.listdir(transaction_fd):
+                try: os.unlink(name, dir_fd=transaction_fd)
+                except OSError: pass
+            os.close(transaction_fd)
+        try: os.rmdir(transaction_name, dir_fd=root_fd)
+        except OSError: pass
 
 
 def generate(ir_path: Path, target: Path, adapter: str | None = None, corrections: dict | None = None,
              overwrite: bool = False) -> list[Path]:
     """Validate canonical evidence, generate files, and publish revisioned evidence."""
-    target = Path(target)
-    ir, manifest_inputs, mode = _validated_ir(target, Path(ir_path))
-    selected = select_adapter(target, adapter)
-    existing_manifest, existing_payload = _validated_existing_frontend_manifest(target)
-    revision = existing_manifest["revision"] + 1 if existing_manifest is not None else 1
-    outputs = _generate_files(ir, target, selected, corrections, overwrite=overwrite)
-    if existing_manifest is not None and existing_payload is not None:
-        _atomic_owned_write(target, Path(f".pixsembly/frontend/history/{existing_manifest['revision']}/manifest.json"),
-                            existing_payload, json_owner=True, immutable=True)
-    manifest_outputs = []
-    for path in outputs:
-        relative = path.relative_to(target).as_posix()
-        evidence = target / f".pixsembly/frontend/history/{revision}/generated" / relative
-        _atomic_owned_write(target, evidence.relative_to(target), path.read_bytes(),
-                            header=OWNERSHIP_HEADERS[path.suffix], immutable=True)
-        manifest_outputs.append({"kind": "frontend_source", "status": "completed",
-            "path": evidence.relative_to(target / ".pixsembly").as_posix(),
-            "checksum": "sha256:" + hashlib.sha256(evidence.read_bytes()).hexdigest()})
-    approved_by = "automation" if mode == "automatic" else None
-    manifest = {"schema_version": "1.0", "stage": "frontend", "status": "completed", "mode": mode,
-        "revision": revision, "inputs": manifest_inputs, "outputs": manifest_outputs,
-        "approval": {"required": False, "status": "not_required", "approved_by": approved_by},
-        "errors": [], "created_by": "generating-frontend"}
-    payload = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
-    _atomic_owned_write(target, Path(f".pixsembly/frontend/history/{revision}/manifest.json"), payload,
-                        json_owner=True, immutable=True)
-    _atomic_owned_write(target, Path(".pixsembly/frontend/manifest.json"),
-                        payload, json_owner=True)
-    return outputs
+    target, root_fd = _open_trusted_root(Path(target))
+    try:
+        ir, manifest_inputs, mode = _validated_ir(target, Path(ir_path), root_fd=root_fd)
+        selected = _select_adapter_at(root_fd, adapter)
+        existing_manifest, existing_payload = _validated_existing_frontend_manifest(root_fd=root_fd)
+        authenticated_live: dict[Path, tuple[bytes, tuple[int, int]]] = {}
+        manifest_details: tuple[bytes, tuple[int, int]] | None = None
+        if existing_manifest is not None and existing_payload is not None:
+            manifest_details = _read_details_at(root_fd, Path(".pixsembly/frontend/manifest.json"),
+                                                label="authenticated current frontend manifest")
+            if manifest_details[0] != existing_payload:
+                raise FrontendGenerationError("current frontend manifest changed after authentication")
+            prefix = f"frontend/history/{existing_manifest['revision']}/generated/"
+            for item in existing_manifest["outputs"]:
+                relative = Path(item["path"].removeprefix(prefix))
+                details = _read_details_at(root_fd, relative, label="authenticated current frontend source")
+                if _checksum(details[0]) != item["checksum"]:
+                    raise FrontendGenerationError("current frontend source changed after authentication")
+                authenticated_live[relative] = details
+        revision = existing_manifest["revision"] + 1 if existing_manifest is not None else 1
+        planned = _planned_files(ir, selected, corrections)
+        report: dict[str, Any] = {"created_by": "generating-frontend", "adapter": selected,
+            "created": [], "updated": [], "skipped": [], "conflicted": []}
+        entries: list[dict[str, Any]] = []
+        for relative, text in planned.items():
+            content = text.encode(); old = _try_read_at(root_fd, relative, label="frontend source")
+            outcome = "skipped" if old == content else ("updated" if old is not None else "created")
+            report[outcome].append(relative.as_posix())
+            entry = {"path": relative, "content": content, "header": OWNERSHIP_HEADERS[relative.suffix],
+                     "authorized_overwrite": overwrite}
+            if relative in authenticated_live:
+                entry["expected_existing"], entry["expected_identity"] = authenticated_live[relative]
+            entries.append(entry)
+        report_payload = (json.dumps(report, indent=2, sort_keys=True) + "\n").encode()
+        entries.append({"path": Path(".pixsembly/frontend/generation-report.json"), "content": report_payload,
+                        "json_owner": True})
+        manifest_outputs = []
+        for relative, text in planned.items():
+            evidence_relative = Path(f".pixsembly/frontend/history/{revision}/generated") / relative
+            content = text.encode()
+            entries.append({"path": evidence_relative, "content": content, "immutable": True})
+            manifest_outputs.append({"kind": "frontend_source", "status": "completed",
+                "path": evidence_relative.relative_to(".pixsembly").as_posix(), "checksum": _checksum(content)})
+        if existing_manifest is not None and existing_payload is not None:
+            entries.append({"path": Path(f".pixsembly/frontend/history/{existing_manifest['revision']}/manifest.json"),
+                            "content": existing_payload, "immutable": True})
+        approved_by = "automation" if mode == "automatic" else None
+        manifest = {"schema_version": "1.0", "stage": "frontend", "status": "completed", "mode": mode,
+            "revision": revision, "inputs": manifest_inputs, "outputs": manifest_outputs,
+            "approval": {"required": False, "status": "not_required", "approved_by": approved_by},
+            "errors": [], "created_by": "generating-frontend"}
+        payload = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
+        entries.append({"path": Path(f".pixsembly/frontend/history/{revision}/manifest.json"),
+                        "content": payload, "immutable": True})
+        current_entry = {"path": Path(".pixsembly/frontend/manifest.json"), "content": payload, "json_owner": True}
+        if manifest_details is not None:
+            current_entry["expected_existing"], current_entry["expected_identity"] = manifest_details
+        entries.append(current_entry)
+        _publish_transaction(root_fd, entries)
+        return [target / relative for relative in planned]
+    finally: os.close(root_fd)
 
 
 def main(argv: list[str] | None = None) -> int:
