@@ -253,6 +253,8 @@ def validate_case_report(root: Path, report: dict[str, object]) -> int:
         for command in entry.get("commands", []):
             if not isinstance(command, dict): raise RuntimeError("invalid ledger command")
             if command.get("exit_code") != 0: raise RuntimeError("failed owner command in ledger")
+            if command.get("timed_out") is not False:
+                raise RuntimeError("owner command timeout provenance must be exact false")
             for produced in command.get("produced", []):
                 if not isinstance(produced, dict): raise RuntimeError("invalid produced ledger output")
                 canonical_posix_path(produced.get("path"), "produced ledger output")

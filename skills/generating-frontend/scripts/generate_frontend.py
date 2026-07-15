@@ -601,22 +601,44 @@ def _promote_staged(staged_name: str, destination_name: str, transaction_fd: int
         info = os.stat(destination_name, dir_fd=parent_fd, follow_symlinks=False)
         if (info.st_dev, info.st_ino) != staged_identity:
             raise FrontendGenerationError("published output identity mismatch")
-    except Exception:
-        try:
-            published = os.stat(destination_name, dir_fd=parent_fd, follow_symlinks=False)
-            if (published.st_dev, published.st_ino) == staged_identity:
-                os.unlink(destination_name, dir_fd=parent_fd)
-        except FileNotFoundError: pass
-        if backup_name is not None:
-            os.rename(backup_name, destination_name, src_dir_fd=transaction_fd, dst_dir_fd=parent_fd)
-        raise
+    except Exception as exc:
+        # Never rename the backup over an occupied name. The outer transaction either restores it
+        # with a no-clobber link after the name becomes absent or publishes immutable recovery evidence.
+        raise FrontendGenerationError("publication conflict: destination occupied; authenticated backup requires recovery") from exc
     return {"parent_fd": parent_fd, "name": destination_name, "published": staged_identity,
             "backup": backup_name}
+
+
+def _restore_backup_no_clobber(transaction_fd: int, backup_name: str, parent_fd: int, destination_name: str) -> bool:
+    try:
+        os.link(backup_name, destination_name, src_dir_fd=transaction_fd, dst_dir_fd=parent_fd,
+                follow_symlinks=False)
+    except FileExistsError:
+        return False
+    os.unlink(backup_name, dir_fd=transaction_fd)
+    os.fsync(parent_fd)
+    return True
+
+
+def _publish_recovery(root_fd: int, transaction_fd: int, backup_name: str, transaction_name: str,
+                      original_relative: Path) -> str:
+    token = transaction_name.removeprefix(".pixsembly-frontend-txn-")
+    relative = Path(".pixsembly/frontend/recovery") / token / original_relative
+    parent, opened = _open_parent(root_fd, relative, create=True)
+    try:
+        os.link(backup_name, relative.name, src_dir_fd=transaction_fd, dst_dir_fd=parent,
+                follow_symlinks=False)
+        os.fsync(parent)
+        os.unlink(backup_name, dir_fd=transaction_fd)
+        return relative.as_posix()
+    finally:
+        for descriptor in reversed(opened): os.close(descriptor)
 
 
 def _publish_transaction(root_fd: int, entries: list[dict[str, Any]]) -> None:
     transaction_name = f".pixsembly-frontend-txn-{secrets.token_hex(8)}"
     transaction_fd = None; opened_parents: list[list[int]] = []; actions: list[dict[str, Any]] = []
+    retained_backups: set[str] = set()
     try:
         os.mkdir(transaction_name, 0o700, dir_fd=root_fd)
         transaction_fd = os.open(transaction_name, DIRECTORY_FLAGS, dir_fd=root_fd)
@@ -664,13 +686,15 @@ def _publish_transaction(root_fd: int, entries: list[dict[str, Any]]) -> None:
             staged_info = os.stat(entry["staged"], dir_fd=transaction_fd, follow_symlinks=False)
             action = {"parent_fd": entry["parent_fd"], "name": entry["path"].name,
                       "staged_identity": (staged_info.st_dev, staged_info.st_ino), "backup": backup,
-                      "expected_destination": entry["identity"], "previous_content": entry["existing"]}
+                      "expected_destination": entry["identity"], "previous_content": entry["existing"],
+                      "relative": entry["path"]}
             # Register before promotion so an exception after the OS operation cannot escape rollback.
             actions.append(action)
             _promote_staged(entry["staged"], entry["path"].name, transaction_fd,
                             entry["parent_fd"], entry["identity"], backup)
         os.fsync(root_fd)
     except Exception as exc:
+        recovery_paths: list[str] = []
         if transaction_fd is not None:
             for action in reversed(actions):
                 try:
@@ -679,14 +703,27 @@ def _publish_transaction(root_fd: int, entries: list[dict[str, Any]]) -> None:
                     if identity == action["staged_identity"]:
                         os.unlink(action["name"], dir_fd=action["parent_fd"])
                         if action["backup"] is not None:
-                            os.rename(action["backup"], action["name"], src_dir_fd=transaction_fd,
-                                      dst_dir_fd=action["parent_fd"])
+                            _restore_backup_no_clobber(transaction_fd, action["backup"], action["parent_fd"],
+                                                       action["name"])
                     # A different inode belongs to a racer; never unlink or replace it.
                 except FileNotFoundError:
                     if action["backup"] is not None:
-                        os.rename(action["backup"], action["name"], src_dir_fd=transaction_fd,
-                                  dst_dir_fd=action["parent_fd"])
+                        _restore_backup_no_clobber(transaction_fd, action["backup"], action["parent_fd"],
+                                                   action["name"])
                 except OSError: pass
+            for action in actions:
+                backup = action["backup"]
+                if backup is None: continue
+                try: os.stat(backup, dir_fd=transaction_fd, follow_symlinks=False)
+                except FileNotFoundError: continue
+                try:
+                    recovery_paths.append(_publish_recovery(root_fd, transaction_fd, backup, transaction_name,
+                                                            action["relative"]))
+                except (OSError, FrontendGenerationError):
+                    retained_backups.add(backup)
+                    recovery_paths.append(f"{transaction_name}/{backup}")
+        if recovery_paths:
+            raise FrontendGenerationError(f"frontend publication conflict; authenticated recovery: {', '.join(recovery_paths)}") from exc
         if isinstance(exc, FrontendGenerationError): raise
         raise FrontendGenerationError(f"frontend publication transaction failed: {exc}") from exc
     finally:
@@ -694,6 +731,7 @@ def _publish_transaction(root_fd: int, entries: list[dict[str, Any]]) -> None:
             for descriptor in reversed(opened): os.close(descriptor)
         if transaction_fd is not None:
             for name in os.listdir(transaction_fd):
+                if name in retained_backups: continue
                 try: os.unlink(name, dir_fd=transaction_fd)
                 except OSError: pass
             os.close(transaction_fd)

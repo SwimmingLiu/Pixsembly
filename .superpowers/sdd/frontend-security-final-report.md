@@ -44,3 +44,13 @@ Follow-up verification:
 - Post-promotion exception, raced-victim, process-group timeout, and path-traversal focused regressions passed.
 - Frontend, Aurora, UI IR, orchestrator, and visual-fidelity focused suites passed.
 - Bounded Aurora execution at `/private/tmp/pixsembly-aurora-security-final-review3-20260715` passed with 11 skills, zero timed-out owner commands, provider accounting 2/1/1/0, and `max_iterations`; post-run inspection found no matching runner, Chrome profile, or proxy process.
+
+## No-clobber Recovery Follow-up
+
+The final link-time race was closed without an overwrite primitive. If a destination becomes occupied after its authenticated old inode is moved into the transaction but before the staged hard link, `_promote_staged` never renames the backup over the occupant. Rollback restores an absent destination only by an `O_EXCL`-equivalent hard link; if any inode occupies the name, it remains byte- and inode-identical. The authenticated old source is instead hard-linked, without replacement, to `.pixsembly/frontend/recovery/<transaction>/<relative-path>`, and the structured exception reports that recovery path. New revision evidence and manifests are rolled back, while the old live manifest remains unchanged. A regression verifies the old checksum in recovery, leaves an external sentinel untouched, and demonstrates manual no-clobber restoration followed by a successful authenticated retry.
+
+Aurora provenance now also requires every owner command to declare `timed_out` as the exact boolean `false`. Missing, true, integer-zero, and other non-boolean timeout claims fail validation before a report can become `passed`.
+
+Follow-up focused verification passed 32 frontend, authentic-Aurora, and timeout tests, including the exact `os.link` race seam and timeout-provenance mutations.
+
+The complete test discovery, plugin verifier, and diff check passed afterward. A fresh bounded Aurora run at `/private/tmp/pixsembly-aurora-security-no-clobber-20260715` exited 0 with `status: passed`, 11 verified skills, and exact `timed_out: false` provenance for every owner command; post-run process inspection found no matching runner, Chrome profile, or deny-proxy process.

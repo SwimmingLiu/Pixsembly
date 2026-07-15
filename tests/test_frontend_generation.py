@@ -482,10 +482,52 @@ class GenerationTests(unittest.TestCase):
                 return result
 
             with mock.patch.object(module, "_promote_staged", side_effect=promote_replace_then_raise):
-                with self.assertRaisesRegex(module.FrontendGenerationError, "transaction"):
+                with self.assertRaisesRegex(module.FrontendGenerationError, "transaction|conflict"):
                     module.generate(source, target, "html", {"text": {"title": "raced"}}, overwrite=True)
             self.assertEqual((target / "index.html").read_bytes(), b"attacker victim")
             self.assertEqual(list(target.glob(".pixsembly-frontend-txn-*")), [])
+
+    def test_link_race_preserves_victim_and_confines_authenticated_backup_for_manual_recovery(self):
+        module = load_module()
+        with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryDirectory() as outside_directory:
+            target = Path(directory); source = write_validated_evidence(target)
+            module.generate(source, target, "html")
+            page = target / "index.html"; old = page.read_bytes()
+            old_checksum = module._checksum(old)
+            outside = Path(outside_directory) / "external.txt"; outside.write_text("untouched")
+            original_link = module.os.link; raced = False; victim_inode = None
+
+            def race_before_link(src, dst, *args, **kwargs):
+                nonlocal raced, victim_inode
+                if dst == "index.html" and kwargs.get("dst_dir_fd") is not None and not raced:
+                    raced = True
+                    fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600,
+                                 dir_fd=kwargs["dst_dir_fd"])
+                    try: os.write(fd, b"link-race victim")
+                    finally: os.close(fd)
+                    info = os.stat(dst, dir_fd=kwargs["dst_dir_fd"], follow_symlinks=False)
+                    victim_inode = (info.st_dev, info.st_ino)
+                return original_link(src, dst, *args, **kwargs)
+
+            with mock.patch.object(module.os, "link", side_effect=race_before_link):
+                with self.assertRaisesRegex(module.FrontendGenerationError, "recovery|occupied|conflict"):
+                    module.generate(source, target, "html", {"text": {"title": "must not publish"}}, overwrite=True)
+            self.assertEqual(page.read_bytes(), b"link-race victim")
+            info = page.stat(); self.assertEqual((info.st_dev, info.st_ino), victim_inode)
+            self.assertEqual(outside.read_text(), "untouched")
+            current = json.loads((target / ".pixsembly/frontend/manifest.json").read_text())
+            self.assertEqual(current["revision"], 1)
+            self.assertFalse((target / ".pixsembly/frontend/history/2/manifest.json").exists())
+            recovered = list((target / ".pixsembly/frontend/recovery").glob("*/index.html"))
+            if not recovered:
+                recovered = list((target / ".pixsembly/frontend/recovery").glob("**/index.html"))
+            self.assertEqual(len(recovered), 1)
+            self.assertEqual(module._checksum(recovered[0].read_bytes()), old_checksum)
+
+            # A human can reconcile without any overwrite primitive, then retry normally.
+            page.unlink(); os.link(recovered[0], page)
+            module.generate(source, target, "html", {"text": {"title": "safe retry"}}, overwrite=True)
+            self.assertIn("safe retry", page.read_text())
 
     def test_noncanonical_history_output_path_is_rejected_before_source_changes(self):
         module = load_module()

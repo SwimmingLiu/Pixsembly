@@ -226,6 +226,14 @@ class FullSkillCaseTests(unittest.TestCase):
                 frontend["commands"][0]["produced"][0][field] = forged
                 with self.assertRaises(RuntimeError): runner.validate_case_report(output, broken)
                 self.assertEqual(broken["status"], "failed")
+            for mutation in ("true", "missing", "non-boolean"):
+                broken = json.loads(json.dumps(report))
+                command = next(entry for entry in broken["ledger"] if entry["skill"] == "generating-frontend")["commands"][0]
+                if mutation == "true": command["timed_out"] = True
+                elif mutation == "missing": command.pop("timed_out")
+                else: command["timed_out"] = 0
+                with self.assertRaises(RuntimeError): runner.validate_case_report(output, broken)
+                self.assertEqual(broken["status"], "failed")
             first_command = frontend_ledger["commands"][0]
             manifest_item = next(item for item in first_command["produced"]
                 if item["path"] == ".pixsembly/frontend/history/1/manifest.json")
