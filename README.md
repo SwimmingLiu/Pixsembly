@@ -4,7 +4,27 @@ Pixsembly is an eleven-skill plugin that turns product requirements and visual r
 
 ## Installation
 
-Install or link this repository as a local Codex or Claude plugin. Both `.codex-plugin/plugin.json` and `.claude-plugin/plugin.json` publish the canonical `./skills/` directory. Do not install the root `SKILL.md`; it is the obsolete `draw-ui` experiment and is outside the Pixsembly suite.
+Both `.codex-plugin/plugin.json` and `.claude-plugin/plugin.json` publish the canonical `./skills/` directory for hosts that support loading a local plugin checkout. To install the suite as user-level skills instead, clone this repository and run one of the following commands from its root.
+
+For Codex:
+
+```bash
+mkdir -p "$HOME/.codex/skills"
+for skill in "$PWD"/skills/*; do
+  ln -s "$skill" "$HOME/.codex/skills/$(basename "$skill")"
+done
+```
+
+For Claude:
+
+```bash
+mkdir -p "$HOME/.claude/skills"
+for skill in "$PWD"/skills/*; do
+  ln -s "$skill" "$HOME/.claude/skills/$(basename "$skill")"
+done
+```
+
+The link commands deliberately do not overwrite existing entries. Resolve any reported name conflict explicitly, then rerun the command. Do not install the root `SKILL.md`; it is the obsolete `draw-ui` experiment and is outside the Pixsembly suite.
 
 Verify a checkout before installing it:
 
