@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "project_id", "revision", "gate_input_sha256", "actions", "commands", "stages", "record_sha256"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "1.0"},
+    "project_id": {"type": "string", "minLength": 1},
+    "revision": {"type": "integer", "minimum": 0},
+    "gate_input_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "actions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["action_id", "phase", "action_spec_sha256"],
+        "properties": {
+          "action_id": {"type": "string", "minLength": 1},
+          "phase": {"type": "string", "minLength": 1},
+          "action_spec_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+        }
+      },
+      "uniqueItems": true
+    },
+    "commands": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "sha256", "argv", "purpose", "status", "exit_code"],
+        "properties": {
+          "path": {"type": "string", "minLength": 1},
+          "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+          "argv": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+          "purpose": {"type": "string", "enum": ["install", "start", "test", "build"]},
+          "status": {"type": "string", "minLength": 1},
+          "exit_code": {"type": ["integer", "null"]}
+        }
+      },
+      "uniqueItems": true
+    },
+    "stages": {
+      "type": "array",
+      "minItems": 4,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["stage_id", "name", "required_phases", "status", "files", "negative_conditions", "gate_sha256"],
+        "properties": {
+          "stage_id": {"type": "string", "pattern": "^[A-D]$"},
+          "name": {"type": "string", "minLength": 1},
+          "required_phases": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+          "status": {"type": "string", "enum": ["passed", "failed", "not_run"]},
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["path", "sha256"],
+              "properties": {
+                "path": {"type": "string", "minLength": 1},
+                "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+              }
+            },
+            "uniqueItems": true
+          },
+          "negative_conditions": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+          "previous_gate_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+          "gate_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+        }
+      }
+    },
+    "record_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+  }
+}

@@ -1,0 +1,314 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "project_id", "revision", "scenes"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "2.0"},
+    "project_id": {"type": "string", "minLength": 1},
+    "revision": {"type": "integer", "minimum": 0},
+    "scenes": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/scene"}, "uniqueItems": true}
+  },
+  "$defs": {
+    "number3": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {"type": "number"}
+    },
+    "scene": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["scene_id", "page_id", "render_mode", "coordinate_system", "reference_canvas", "camera", "layers", "entity_ids", "timeline_ids", "performance", "fallback", "renderer", "coordinate_transform", "loading", "accessibility", "capability_requirements", "resource_lifecycle"],
+      "properties": {
+        "scene_id": {"type": "string", "minLength": 1},
+        "page_id": {"type": "string", "minLength": 1},
+        "render_mode": {"type": "string", "enum": ["canvas_2d", "webgl_3d", "mixed"]},
+        "coordinate_system": {"type": "string", "enum": ["screen", "world", "mixed"]},
+        "reference_canvas": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["width", "height", "dpr", "scale_mode"],
+          "properties": {
+            "width": {"type": "number", "exclusiveMinimum": 0},
+            "height": {"type": "number", "exclusiveMinimum": 0},
+            "dpr": {"type": "number", "exclusiveMinimum": 0},
+            "scale_mode": {"type": "string", "enum": ["contain", "cover", "stretch", "fixed"]}
+          }
+        },
+        "camera": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["projection", "position", "target", "near", "far"],
+          "properties": {
+            "projection": {"type": "string", "enum": ["orthographic", "perspective"]},
+            "position": {"$ref": "#/$defs/number3"},
+            "target": {"$ref": "#/$defs/number3"},
+            "fov_degrees": {"type": "number", "exclusiveMinimum": 0, "maximum": 180},
+            "near": {"type": "number", "exclusiveMinimum": 0},
+            "far": {"type": "number", "exclusiveMinimum": 0}
+          },
+          "allOf": [
+            {
+              "if": {"properties": {"projection": {"const": "perspective"}}, "required": ["projection"]},
+              "then": {"required": ["fov_degrees"]}
+            }
+          ]
+        },
+        "renderer": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["type", "renderer_id", "contract_version", "implementation", "lifecycle", "capabilities", "metrics", "version", "canvas_id", "alpha", "color_space", "antialias", "context_loss"],
+          "properties": {
+            "type": {"type": "string", "enum": ["canvas_2d", "webgl_3d", "mixed"]},
+            "renderer_id": {"type": "string", "minLength": 1},
+            "service_instance_id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,128}$"},
+            "registration_id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,128}$"},
+            "registration_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+            "contract_version": {"type": "string", "const": "1.0"},
+            "implementation": {"type": "string", "enum": ["reference_canvas_2d", "external"]},
+            "lifecycle": {
+              "type": "array",
+              "minItems": 7,
+              "maxItems": 7,
+              "prefixItems": [
+                {"const": "prepare"},
+                {"const": "load"},
+                {"const": "ready"},
+                {"const": "state"},
+                {"const": "seek"},
+                {"const": "capture"},
+                {"const": "teardown"}
+              ],
+              "items": false
+            },
+            "entrypoint": {"type": "string", "minLength": 1},
+            "runtime_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+            "protocol_version": {"type": "string", "const": "1.0"},
+            "request_schema": {"type": "string", "const": "scene-render-request.schema.json"},
+            "response_schema": {"type": "string", "const": "scene-render-response.schema.json"},
+            "transport": {"type": "string", "enum": ["stdio_jsonl", "unix_socket", "local_service"]},
+            "timeout_ms": {"type": "integer", "exclusiveMinimum": 0},
+            "cancellation": {"type": "string", "enum": ["signal", "close_transport", "request_cancel"]},
+            "isolation": {"type": "string", "enum": ["isolated_executor", "browser_context", "external_service"]},
+            "runtime_dependencies": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "sha256", "role"],
+                "properties": {
+                  "path": {"type": "string", "minLength": 1},
+                  "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+                  "role": {"type": "string", "enum": ["shader", "environment", "lut", "module", "texture", "other"]}
+                }
+              },
+              "uniqueItems": true
+            },
+            "capabilities": {"type": "object", "additionalProperties": {"$ref": "#/$defs/json_value"}},
+            "metrics": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "uniqueItems": true},
+            "version": {"type": "string", "minLength": 1},
+            "canvas_id": {"type": "string", "minLength": 1},
+            "alpha": {"type": "boolean"},
+            "color_space": {"type": "string", "enum": ["srgb", "display_p3"]},
+            "antialias": {"type": "boolean"},
+            "context_loss": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["on_loss", "on_restore", "max_restore_attempts"],
+              "properties": {
+                "on_loss": {"type": "string", "enum": ["fallback", "pause", "fail"]},
+                "on_restore": {"type": "string", "enum": ["reload", "resume", "fallback"]},
+                "max_restore_attempts": {"type": "integer", "minimum": 0}
+              }
+            }
+          },
+          "allOf": [
+            {
+              "if": {"properties": {"implementation": {"const": "external"}}, "required": ["implementation"]},
+              "then": {"required": ["entrypoint", "runtime_sha256"]}
+            }
+          ]
+        },
+        "coordinate_transform": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["screen_to_canvas", "canvas_to_world", "letterbox"],
+          "properties": {
+            "screen_to_canvas": {"type": "string", "minLength": 1},
+            "canvas_to_world": {"type": "string", "minLength": 1},
+            "letterbox": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["strategy", "preserve_aspect_ratio"],
+              "properties": {
+                "strategy": {"type": "string", "enum": ["none", "center", "top_left", "custom"]},
+                "preserve_aspect_ratio": {"type": "boolean"}
+              }
+            }
+          }
+        },
+        "loading": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["ready_barrier", "timeout_ms", "max_concurrency", "failure_mode", "retry"],
+          "properties": {
+            "ready_barrier": {"type": "string", "enum": ["all_required_assets", "first_frame", "dom_only"]},
+            "timeout_ms": {"type": "integer", "minimum": 0},
+            "max_concurrency": {"type": "integer", "minimum": 1},
+            "failure_mode": {"type": "string", "enum": ["fallback", "partial_scene", "fail"]},
+            "retry": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["max_attempts", "backoff_ms"],
+              "properties": {
+                "max_attempts": {"type": "integer", "minimum": 0},
+                "backoff_ms": {"type": "integer", "minimum": 0}
+              }
+            }
+          }
+        },
+        "accessibility": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["dom_mirror", "label", "keyboard_focus", "reduced_motion"],
+          "properties": {
+            "dom_mirror": {"type": "string", "enum": ["required", "optional", "none"]},
+            "label": {"type": "string", "minLength": 1},
+            "keyboard_focus": {"type": "string", "enum": ["scene", "entities", "dom_only", "none"]},
+            "reduced_motion": {"type": "string", "enum": ["no_animation", "alternative", "same_motion"]}
+          }
+        },
+        "capability_requirements": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["browser", "webgl", "dpr", "color_space", "fonts", "device_class"],
+          "properties": {
+            "browser": {"type": "string", "minLength": 1},
+            "webgl": {"type": "string", "enum": ["not_required", "webgl1", "webgl2"]},
+            "dpr": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["min", "max"],
+              "properties": {
+                "min": {"type": "number", "exclusiveMinimum": 0},
+                "max": {"type": "number", "exclusiveMinimum": 0}
+              }
+            },
+            "color_space": {"type": "string", "enum": ["srgb", "display_p3"]},
+            "fonts": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+            "device_class": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "uniqueItems": true}
+          }
+        },
+        "resource_lifecycle": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["preload", "decode", "cache", "release_on_route_leave", "release_on_context_loss", "failure_mode"],
+          "properties": {
+            "preload": {"type": "string", "enum": ["eager", "first_frame", "on_demand"]},
+            "decode": {"type": "string", "enum": ["before_ready", "on_demand"]},
+            "cache": {"type": "string", "enum": ["retain", "release_on_hidden", "release_on_route_leave"]},
+            "release_on_route_leave": {"type": "boolean"},
+            "release_on_context_loss": {"type": "string", "enum": ["reload", "release", "retain"]},
+            "failure_mode": {"type": "string", "enum": ["fallback", "partial_scene", "fail"]}
+          }
+        },
+        "layers": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["layer_id", "z_index", "entity_ids", "blend_mode", "mask_id", "clip_id", "depth_test", "transparent_sort"],
+            "properties": {
+              "layer_id": {"type": "string", "minLength": 1},
+              "z_index": {"type": "number"},
+              "entity_ids": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+              "blend_mode": {"type": "string", "enum": ["normal", "multiply", "screen", "add", "overlay"]},
+              "mask_id": {"type": ["string", "null"]},
+              "clip_id": {"type": ["string", "null"]},
+              "depth_test": {"type": "boolean"},
+              "transparent_sort": {"type": "string", "enum": ["none", "front_to_back", "back_to_front"]}
+            }
+          }
+        },
+        "entity_ids": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "timeline_ids": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "lighting": {"type": "array", "items": {"$ref": "#/$defs/json_value"}},
+        "post_processing": {"type": "array", "items": {"$ref": "#/$defs/json_value"}},
+        "performance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["target_fps", "max_draw_calls", "max_texture_size", "max_frame_ms", "max_texture_memory_mb", "initial_ready_ms"],
+          "properties": {
+            "target_fps": {"type": "number", "exclusiveMinimum": 0},
+            "max_draw_calls": {"type": "integer", "minimum": 0},
+            "max_texture_size": {"type": "integer", "minimum": 1},
+            "max_frame_ms": {"type": "number", "exclusiveMinimum": 0},
+            "max_texture_memory_mb": {"type": "number", "exclusiveMinimum": 0},
+            "initial_ready_ms": {"type": "integer", "minimum": 0}
+          }
+        },
+        "performance_observation": {
+          "type": "object",
+          "additionalProperties": false,
+            "required": ["actual", "budget", "passed", "measurement_source", "sampled_at_ms", "project_id", "revision", "execution_id", "scene_input_sha256", "renderer_receipt_path", "renderer_receipt_sha256"],
+          "properties": {
+            "actual": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["fps", "frame_ms", "draw_calls", "max_texture_size", "texture_memory_mb", "initial_ready_ms"],
+              "properties": {
+                "fps": {"type": "number", "exclusiveMinimum": 0},
+                "frame_ms": {"type": "number", "exclusiveMinimum": 0},
+                "draw_calls": {"type": "number", "minimum": 0},
+                "max_texture_size": {"type": "number", "minimum": 0},
+                "texture_memory_mb": {"type": "number", "minimum": 0},
+                "initial_ready_ms": {"type": "number", "minimum": 0}
+              }
+            },
+            "budget": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["target_fps", "max_draw_calls", "max_texture_size", "max_frame_ms", "max_texture_memory_mb", "initial_ready_ms"],
+              "properties": {
+                "target_fps": {"type": "number", "exclusiveMinimum": 0},
+                "max_draw_calls": {"type": "number", "minimum": 0},
+                "max_texture_size": {"type": "number", "minimum": 0},
+                "max_frame_ms": {"type": "number", "exclusiveMinimum": 0},
+                "max_texture_memory_mb": {"type": "number", "exclusiveMinimum": 0},
+                "initial_ready_ms": {"type": "number", "minimum": 0}
+              }
+            },
+            "passed": {"type": "boolean"},
+            "measurement_source": {"type": "string", "pattern": "^(browser-driver-frame-sampling|scene-renderer/[A-Za-z0-9._-]+)$"},
+            "sampled_at_ms": {"type": "number", "minimum": 0},
+            "project_id": {"type": "string", "minLength": 1},
+            "revision": {"type": "integer", "minimum": 0},
+            "execution_id": {"type": "string", "minLength": 1},
+            "scene_input_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+            "renderer_receipt_path": {"type": "string", "minLength": 1},
+            "renderer_receipt_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+          }
+        },
+        "fallback": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["mode", "trigger"],
+          "properties": {
+            "mode": {"type": "string", "enum": ["static_image", "dom", "reduced_motion", "none"]},
+            "trigger": {"type": "string", "minLength": 1},
+            "asset_key": {"type": "string", "minLength": 1}
+          }
+        }
+      }
+    },
+    "json_value": {
+      "anyOf": [
+        {"type": ["string", "number", "boolean", "null"]},
+        {"type": "array", "items": {"$ref": "#/$defs/json_value"}},
+        {"type": "object", "additionalProperties": {"$ref": "#/$defs/json_value"}}
+      ]
+    }
+  }
+}

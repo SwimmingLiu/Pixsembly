@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "project_id",
+    "revision",
+    "status",
+    "errors",
+    "scope_confirmed",
+    "design_confirmed",
+    "frontend_complete",
+    "verification_complete",
+    "install_status",
+    "test_status",
+    "build_status",
+    "security_status",
+    "isolation_status"
+  ],
+  "properties": {
+    "schema_version": {"type": "string", "const": "2.0"},
+    "project_id": {"type": "string", "minLength": 1},
+    "revision": {"type": "integer", "minimum": 0},
+    "status": {"type": "string", "enum": ["passed", "passed_with_waivers", "failed"]},
+    "errors": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "scope_confirmed": {"type": "boolean"},
+    "design_confirmed": {"type": "boolean"},
+    "frontend_complete": {"type": "boolean"},
+    "verification_complete": {"type": "boolean"},
+    "install_status": {"type": "string", "enum": ["passed", "failed", "not_run", "runtime_unavailable", "not_applicable"]},
+    "install_replacement_status": {"type": ["string", "null"], "enum": ["passed", "failed", "not_run", "runtime_unavailable", null]},
+    "test_status": {"type": "string", "enum": ["passed", "failed", "not_run", "runtime_unavailable", "not_applicable"]},
+    "build_status": {"type": "string", "enum": ["passed", "failed", "not_run", "runtime_unavailable", "not_applicable"]},
+    "security_status": {"type": "string", "enum": ["passed", "failed", "not_run", "runtime_unavailable"]},
+    "isolation_status": {"type": "string", "enum": ["passed", "failed", "not_run", "runtime_unavailable"]},
+    "required_requirements": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "required_cases": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "waived_cases": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "page_delivery": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["page_id", "required_level", "actual_level", "status", "render_mode", "case_ids"],
+        "properties": {
+          "page_id": {"type": "string", "minLength": 1},
+          "required_level": {"type": "string", "enum": ["static_ready", "2d_ready", "dynamic_2d_ready", "3d_ready"]},
+          "actual_level": {"type": "string", "enum": ["static_ready", "2d_ready", "dynamic_2d_ready", "3d_ready", "not_run", "runtime_unavailable"]},
+          "status": {"type": "string", "enum": ["passed", "failed", "not_run", "runtime_unavailable"]},
+          "render_mode": {"type": "string", "enum": ["dom", "canvas_2d", "webgl_3d", "mixed"]},
+          "case_ids": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+          "reason": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "evidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "pages_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "design_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "assets_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "frontend_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "criteria_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "entrypoints_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "cases_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "result_count": {"type": "integer", "minimum": 1}
+      }
+    },
+    "stage_gates": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": {"type": "string", "const": ".pixsembly/verification/stage-gates.json"},
+        "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+      }
+    }
+  }
+}

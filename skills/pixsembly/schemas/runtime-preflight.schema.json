@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "kind", "status", "production_ready", "project_root", "checks", "missing", "input_sha256"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "1.0"},
+    "kind": {"type": "string", "const": "runtime_preflight"},
+    "status": {"type": "string", "enum": ["passed", "failed", "runtime_unavailable"]},
+    "production_ready": {"type": "boolean"},
+    "project_root": {"type": "string", "minLength": 1},
+    "checks": {"type": "object", "additionalProperties": {"type": "object", "additionalProperties": false, "required": ["status", "message"], "properties": {"status": {"type": "string", "enum": ["passed", "failed", "runtime_unavailable"]}, "message": {"type": "string", "minLength": 1}}}},
+    "missing": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "input_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+  }
+}

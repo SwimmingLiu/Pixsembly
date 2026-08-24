@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "source", "runtime", "key_id", "signature"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "1.0"},
+    "source": {"type": "string", "const": "pixsembly-executor"},
+    "test_only": {"type": "boolean"},
+    "key_id": {"type": "string", "minLength": 1},
+    "signature": {"type": "string", "minLength": 1},
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["execution_id", "request_id", "run_id", "case_id", "request_sha256", "project_copy_files_sha256", "renderer_registration_sha256", "runtime_sha256", "entrypoint", "network_mode", "network_enforced", "network_instance_id", "outputs", "started_at", "ended_at"],
+      "properties": {
+        "execution_id": {"type": "string", "pattern": "^exec-[A-Za-z0-9-]+$"},
+        "request_id": {"type": "string", "pattern": "^scene-request-[A-Za-z0-9-]+$"},
+        "run_id": {"type": "string", "pattern": "^run-[A-Za-z0-9-]+$"},
+        "case_id": {"type": "string", "minLength": 1},
+        "request_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "project_copy_files_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "renderer_registration_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "runtime_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "entrypoint": {"type": "string", "minLength": 1},
+        "network_mode": {"type": "string", "enum": ["offline", "allowlist", "proxy", "isolated"]},
+        "network_enforced": {"type": "boolean", "const": true},
+        "network_instance_id": {"type": "string", "minLength": 1},
+        "network_policy_receipt": {"type": "object", "additionalProperties": true},
+        "network_policy_receipt_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "actual_dependencies": {"type": "array", "items": {"$ref": "#/$defs/dependency"}, "uniqueItems": true},
+        "renderer_response_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "renderer_action_observation_sha256s": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["sequence", "sha256"], "properties": {"sequence": {"type": "integer", "minimum": 0}, "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}}, "uniqueItems": true},
+        "renderer_output_manifest_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "outputs": {"type": "array", "items": {"$ref": "#/$defs/output"}, "uniqueItems": true},
+        "started_at": {"type": "string", "minLength": 1},
+        "ended_at": {"type": "string", "minLength": 1}
+      },
+      "allOf": [
+        {"if": {"properties": {"network_mode": {"enum": ["allowlist", "proxy", "isolated"]}}, "required": ["network_mode"]}, "then": {"required": ["network_policy_receipt", "network_policy_receipt_sha256"]}}
+      ]
+    }
+  },
+  "$defs": {
+    "dependency": {"type": "object", "additionalProperties": false, "required": ["path", "sha256", "role"], "properties": {"path": {"type": "string", "minLength": 1}, "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}, "role": {"type": "string", "minLength": 1}, "size": {"type": "integer", "minimum": 0}, "mode": {"type": "integer", "minimum": 0}}},
+    "output": {"type": "object", "additionalProperties": false, "required": ["path", "size", "sha256"], "properties": {"path": {"type": "string", "minLength": 1}, "size": {"type": "integer", "minimum": 0}, "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}, "role": {"type": "string", "minLength": 1}, "source_action_sequence": {"type": "integer", "minimum": 0}}}
+  }
+}

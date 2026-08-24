@@ -1,0 +1,397 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {"properties": {"kind": {"const": "verification_run"}}, "required": ["kind"]},
+      "then": {
+        "required": ["run_id", "created_at", "execution_id", "action_spec_sha256", "project_copy", "project_copy_files_sha256"]
+      }
+    }
+  ],
+  "required": ["schema_version", "project_id", "revision"],
+  "anyOf": [
+    {"required": ["requirements"]},
+    {"required": ["entries"]},
+    {"required": ["cases"]},
+    {"required": ["results"]}
+  ],
+  "properties": {
+    "schema_version": {"type": "string", "const": "2.0"},
+    "kind": {"type": "string", "const": "verification_run"},
+    "project_id": {"type": "string", "minLength": 1},
+    "revision": {"type": "integer", "minimum": 0},
+    "run_id": {"type": "string", "pattern": "^run-[A-Za-z0-9-]+$"},
+    "created_at": {"type": "string", "minLength": 1},
+    "execution_id": {"type": "string", "pattern": "^exec-[A-Za-z0-9-]+$"},
+    "action_spec_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "project_copy": {"type": "string", "pattern": "^\\.pixsembly/actions/executions/exec-[A-Za-z0-9-]+/scratch/project$"},
+    "project_copy_files_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "browsers": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "viewports": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "fixtures": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "requirements": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "dpr": {"$ref": "#/$defs/json_value"},
+    "fonts": {"$ref": "#/$defs/json_value"},
+    "themes": {"$ref": "#/$defs/json_value"},
+    "language": {"$ref": "#/$defs/json_value"},
+    "timezone": {"$ref": "#/$defs/json_value"},
+    "ignore_regions": {"$ref": "#/$defs/json_value"},
+    "visual_thresholds": {"$ref": "#/$defs/json_value"},
+    "non_negotiable_failures": {"$ref": "#/$defs/json_value"},
+    "waivable_case_ids": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "exceptions": {"$ref": "#/$defs/json_value"},
+    "stack_checks": {"$ref": "#/$defs/json_value"},
+    "requirement_targets": {"$ref": "#/$defs/json_value"},
+    "requirements_by_target": {"$ref": "#/$defs/json_value"},
+    "install": {"$ref": "#/$defs/json_value"},
+    "test": {"$ref": "#/$defs/json_value"},
+    "build": {"$ref": "#/$defs/json_value"},
+    "entries": {"type": "array", "items": {"$ref": "#/$defs/entry"}, "uniqueItems": true},
+    "cases": {"type": "array", "items": {"$ref": "#/$defs/case"}, "uniqueItems": true},
+    "results": {"type": "array", "items": {"$ref": "#/$defs/result"}, "uniqueItems": true},
+    "criteria_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+  },
+  "$defs": {
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["requirement_id", "url", "fixture_id", "steps", "locator"],
+      "properties": {
+        "requirement_id": {"type": "string", "minLength": 1},
+        "requirement_type": {"type": "string", "enum": ["page", "state", "interaction", "keyboard", "motion"]},
+        "url": {"type": "string", "minLength": 1},
+        "route": {"type": "string", "minLength": 1},
+        "fixture_id": {"type": "string", "minLength": 1},
+        "steps": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/step"}},
+        "locator": {"type": "string", "minLength": 1},
+        "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+      }
+    },
+    "case": {
+      "type": "object",
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {"properties": {"check_kind": {"const": "performance"}}, "required": ["check_kind"]},
+          "then": {
+            "required": ["performance_budget"],
+            "properties": {"performance_budget": {"$ref": "#/$defs/performance_budget"}}
+          }
+        }
+      ],
+      "required": ["case_id", "requirement_id", "requirement_type", "check_kind", "browser_id", "viewport_id", "fixture_id", "required", "route", "steps", "locator", "expected_visible", "expected_focus", "expected_url", "assertions", "design_reference", "criteria_sha256"],
+      "properties": {
+        "screenshot_mode": {"type": "string", "enum": ["viewport", "element", "full-page"]},
+        "complex_input_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "sample_point": {"type": "string", "minLength": 1},
+        "renderer_payload_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "receipt_payload_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "screenshot_locator": {"type": "string", "minLength": 1},
+        "capture_point_times": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
+        "case_id": {"type": "string", "minLength": 1}, "requirement_id": {"type": "string", "minLength": 1}, "requirement_type": {"type": "string", "enum": ["page", "state", "interaction", "keyboard", "motion"]}, "check_kind": {"type": "string", "minLength": 1}, "browser_id": {"type": "string", "minLength": 1}, "browser_version": {"type": "string", "minLength": 1}, "viewport_id": {"type": "string", "minLength": 1}, "viewport": {"$ref": "#/$defs/json_value"}, "dpr": {"$ref": "#/$defs/json_value"}, "fixture_id": {"type": "string", "minLength": 1}, "fixture": {"$ref": "#/$defs/json_value"}, "required": {"type": "boolean"}, "route": {"type": "string", "minLength": 1}, "steps": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/step"}}, "locator": {"type": "string", "minLength": 1}, "expected_visible": {"type": "array", "items": {"type": "string", "minLength": 1}}, "expected_focus": {"type": "string", "minLength": 1}, "expected_url": {"type": "string", "minLength": 1}, "assertions": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}, "uniqueItems": true}, "design_reference": {"type": "string", "minLength": 1}, "design_path": {"type": "string", "minLength": 1}, "design_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}, "criteria_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}, "experience_records_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}, "scene_id": {"type": "string", "minLength": 1}, "entity_id": {"type": "string", "minLength": 1}, "state_id": {"type": "string", "minLength": 1}, "timeline_id": {"type": "string", "minLength": 1}, "failure_path": {"type": "string", "minLength": 1}, "scene_input_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}, "scene_payload_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}, "requires_screenshot": {"type": "boolean"}, "screenshot_path": {"type": "string", "minLength": 1}, "diff_path": {"type": "string", "minLength": 1}, "visual_compare": {"$ref": "#/$defs/json_value"}, "visual_contract": {"$ref": "#/$defs/json_value"}, "layout_contract": {"$ref": "#/$defs/json_value"}, "typography": {"$ref": "#/$defs/json_value"}, "interaction_contract": {"$ref": "#/$defs/json_value"}, "timeline_contract": {"$ref": "#/$defs/json_value"}, "entity_contract": {"$ref": "#/$defs/json_value"}, "failure_contract": {"$ref": "#/$defs/json_value"}, "performance_budget": {"$ref": "#/$defs/performance_budget"}, "capture_points": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}, "uniqueItems": true}, "target": {"type": "string", "minLength": 1}, "duration_ms": {"type": "integer", "minimum": 0}, "delay_ms": {"type": "integer", "minimum": 0}, "duration": {"type": "integer", "minimum": 0}, "delay": {"type": "integer", "minimum": 0}, "easing": {"type": "string", "minLength": 1}, "keyframes": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": {"$ref": "#/$defs/json_value"}}}, "intermediate": {"type": "array", "items": {"$ref": "#/$defs/json_value"}}, "reduced_motion": {"type": "object", "additionalProperties": {"$ref": "#/$defs/json_value"}}
+      }
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {"required": ["run_id"]},
+          "then": {
+            "required": ["execution_id", "project_copy"],
+            "allOf": [
+              {
+                "if": {"properties": {"status": {"const": "passed"}}, "required": ["status"]},
+                "then": {
+                  "anyOf": [
+                    {"required": ["session_receipt"], "properties": {"session_receipt": {"$ref": "#/$defs/session_receipt"}}},
+                    {"required": ["renderer_response"], "properties": {"renderer_response": {"$ref": "#/$defs/json_value"}}}
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ],
+      "required": ["case_id", "status", "criteria_sha256", "steps", "evidence"],
+      "properties": {
+        "experience_records_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "complex_input_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "renderer_payload_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "receipt_payload_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "case_id": {"type": "string", "minLength": 1}, "status": {"type": "string", "enum": ["passed", "failed", "waived", "not_applicable", "not_run"]}, "current": {"type": "boolean"}, "stale": {"type": "boolean"}, "run_id": {"type": "string", "pattern": "^run-[A-Za-z0-9-]+$"}, "execution_id": {"type": "string", "pattern": "^exec-[A-Za-z0-9-]+$"}, "project_copy": {"type": "string", "pattern": "^\\.pixsembly/actions/executions/exec-[A-Za-z0-9-]+/scratch/project$"}, "scene_id": {"type": "string", "minLength": 1}, "scene_input_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}, "scene_payload_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}, "session_receipt": {"$ref": "#/$defs/session_receipt"}, "renderer_request": {"$ref": "#/$defs/json_value"}, "renderer_response": {"$ref": "#/$defs/json_value"}, "renderer_admission": {"$ref": "#/$defs/json_value"}, "environment": {"type": "array", "items": {"$ref": "#/$defs/json_value"}}, "execution": {"type": "object", "additionalProperties": {"$ref": "#/$defs/json_value"}}, "assertions": {"type": "array", "items": {"$ref": "#/$defs/json_value"}}, "exception_id": {"type": ["string", "null"]}, "replacement_case_id": {"type": ["string", "null"]}, "performance_observation": {"$ref": "#/$defs/performance_observation"}, "criteria_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}, "steps": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/step"}}, "evidence": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": false, "required": ["path", "sha256"], "properties": {"path": {"type": "string", "minLength": 1}, "source_path": {"type": "string", "minLength": 1}, "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}, "kind": {"type": "string", "minLength": 1}}}}
+      }
+    },
+    "session_receipt": {
+      "type": "object",
+      "additionalProperties": {"$ref": "#/$defs/json_value"},
+      "required": ["source"],
+      "properties": {
+        "source": {"type": "string", "enum": ["playwright-container", "injected-runner"]},
+        "test_only": {"type": "boolean"},
+        "driver": {"type": "string", "minLength": 1},
+        "key_id": {"type": "string", "minLength": 1},
+        "signature": {"type": "string", "minLength": 1},
+        "session_id": {"type": "string", "minLength": 1},
+        "browser_id": {"type": "string", "minLength": 1},
+        "browser_version": {"type": "string", "minLength": 1},
+        "runtime": {"type": "string", "minLength": 1},
+        "receipt_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "driver_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "image_digest": {"type": "string", "pattern": "^[^@\\s]+@sha256:[0-9a-f]{64}$"},
+        "execution_id": {"type": "string", "pattern": "^exec-[A-Za-z0-9-]+$"},
+        "action_spec_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "run_id": {"type": "string", "pattern": "^run-[A-Za-z0-9-]+$"},
+        "project_copy_files_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "browser_resources_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "network_name": {"type": "string", "minLength": 1},
+        "network_instance_id": {"type": "string", "minLength": 1},
+        "evidence_binding": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["case_id", "project_copy_files_sha256", "evidence", "key_id", "signature", "sha256"],
+          "properties": {
+            "case_id": {"type": "string", "minLength": 1},
+            "project_copy_files_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+            "evidence": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["path", "sha256"],
+                "properties": {
+                  "path": {"type": "string", "minLength": 1},
+                  "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+                }
+              }
+            },
+            "key_id": {"type": "string", "minLength": 1},
+            "signature": {"type": "string", "minLength": 1},
+            "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"source": {"const": "playwright-container"}}, "required": ["source"]},
+          "then": {"required": ["key_id", "signature", "session_id", "driver_sha256", "image_digest", "execution_id", "action_spec_sha256", "run_id", "receipt_sha256", "project_copy_files_sha256"]}
+        }
+      ]
+    },
+    "performance_budget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["target_fps", "max_draw_calls", "max_texture_size", "max_frame_ms", "max_texture_memory_mb", "initial_ready_ms"],
+      "properties": {
+        "target_fps": {"type": "number", "exclusiveMinimum": 0},
+        "max_draw_calls": {"type": "number", "minimum": 0},
+        "max_texture_size": {"type": "number", "minimum": 0},
+        "max_frame_ms": {"type": "number", "exclusiveMinimum": 0},
+        "max_texture_memory_mb": {"type": "number", "exclusiveMinimum": 0},
+        "initial_ready_ms": {"type": "number", "minimum": 0}
+      }
+    },
+    "performance_observation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["actual", "budget", "passed", "failures", "measurement_source", "sampled_at_ms"],
+      "properties": {
+        "actual": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["fps", "frame_ms", "draw_calls", "max_texture_size", "texture_memory_mb", "initial_ready_ms"],
+          "properties": {
+            "fps": {"type": "number", "exclusiveMinimum": 0},
+            "frame_ms": {"type": "number", "exclusiveMinimum": 0},
+            "draw_calls": {"type": "number", "minimum": 0},
+            "max_texture_size": {"type": "number", "minimum": 0},
+            "texture_memory_mb": {"type": "number", "minimum": 0},
+            "initial_ready_ms": {"type": "number", "minimum": 0}
+          }
+        },
+        "budget": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["target_fps", "max_draw_calls", "max_texture_size", "max_frame_ms", "max_texture_memory_mb", "initial_ready_ms"],
+          "properties": {
+            "target_fps": {"type": "number", "exclusiveMinimum": 0},
+            "max_draw_calls": {"type": "number", "minimum": 0},
+            "max_texture_size": {"type": "number", "minimum": 0},
+            "max_frame_ms": {"type": "number", "exclusiveMinimum": 0},
+            "max_texture_memory_mb": {"type": "number", "exclusiveMinimum": 0},
+            "initial_ready_ms": {"type": "number", "minimum": 0}
+          }
+        },
+        "passed": {"type": "boolean"},
+        "failures": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "execution_id": {"type": "string", "pattern": "^exec-[A-Za-z0-9-]+$"},
+        "run_id": {"type": "string", "pattern": "^run-[A-Za-z0-9-]+$"},
+        "scene_id": {"type": "string", "minLength": 1},
+        "scene_input_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "scene_payload_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "renderer_payload_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "receipt_payload_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "renderer_receipt_payload_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "capture_points": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "renderer_receipt": {"$ref": "#/$defs/renderer_receipt"},
+        "measurement_source": {"type": "string", "pattern": "^(browser-driver-frame-sampling|scene-renderer/[A-Za-z0-9._-]+)$"},
+        "sampled_at_ms": {"type": "number", "minimum": 0},
+        "frame_statistic": {"type": "string", "enum": ["p95"]},
+        "warmup_ms": {"type": "number", "minimum": 0},
+        "sample_window_ms": {"type": "number", "minimum": 0},
+        "metric_sample_window_ms": {"type": "number", "minimum": 0},
+        "sample_count": {"type": "integer", "minimum": 1},
+        "frame_samples_ms": {"type": "array", "items": {"type": "number", "exclusiveMinimum": 0}}
+      }
+    },
+    "renderer_receipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["contract_version", "renderer_id", "renderer_version", "scene_id", "lifecycle", "metrics"],
+      "anyOf": [
+        {"required": ["scene_payload_sha256", "renderer_payload_sha256", "receipt_payload_version", "receipt_payload_sha256"]},
+        {"required": ["payload_sha256"]}
+      ],
+      "properties": {
+        "contract_version": {"type": "string", "const": "1.0"},
+        "renderer_id": {"type": "string", "minLength": 1},
+        "renderer_version": {"type": "string", "minLength": 1},
+        "scene_id": {"type": "string", "minLength": 1},
+        "source": {"type": "string", "minLength": 1},
+        "project_id": {"type": "string", "minLength": 1},
+        "revision": {"type": "integer", "minimum": 0},
+        "execution_id": {"type": "string", "pattern": "^exec-[A-Za-z0-9-]+$"},
+        "run_id": {"type": "string", "pattern": "^run-[A-Za-z0-9-]+$"},
+        "case_id": {"type": "string", "minLength": 1},
+        "service_instance_id": {"type": "string", "minLength": 1},
+        "runtime_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "scene_payload_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "renderer_payload_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "receipt_payload_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "receipt_payload_version": {"type": "string", "const": "1.0"},
+        "payload_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "issued_at": {"type": "string", "minLength": 1},
+        "expires_at": {"type": "string", "minLength": 1},
+        "key_id": {"type": "string", "minLength": 1},
+        "signature": {"type": "string", "minLength": 1},
+        "asset_sha256s": {"type": "array", "items": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}, "uniqueItems": true},
+        "font_sha256s": {"type": "array", "items": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}, "uniqueItems": true},
+        "lifecycle": {"type": "array", "minItems": 7, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
+        "lifecycle_observations": {"type": "array", "items": {"$ref": "#/$defs/lifecycle_observation"}},
+        "metrics": {"type": "object", "additionalProperties": {"type": "number"}},
+        "asset_dependencies": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["asset_key", "source", "path", "sha256"], "properties": {"asset_key": {"type": "string", "minLength": 1}, "source": {"type": "string", "minLength": 1}, "path": {"type": "string", "minLength": 1}, "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}}, "uniqueItems": true},
+        "failure": {"type": "string"}
+      }
+    },
+    "lifecycle_observation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schema_version", "event", "observed", "source", "before", "after", "stable", "timestamps"],
+      "properties": {
+        "schema_version": {"type": "string", "const": "1.0"},
+        "event": {"type": "string", "minLength": 1},
+        "observed": {"type": "boolean"},
+        "source": {"type": "string", "enum": ["renderer", "browser_instrumentation", "external_service"]},
+        "state": {"type": ["string", "null"]},
+        "at_ms": {"type": "number", "minimum": 0},
+        "reason": {"type": "string", "minLength": 1},
+        "before": {"$ref": "#/$defs/lifecycle_snapshot"},
+        "after": {"$ref": "#/$defs/lifecycle_snapshot"},
+        "stable": {"$ref": "#/$defs/lifecycle_snapshot"},
+        "timestamps": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["started_at_ms", "ended_at_ms", "stable_at_ms"],
+          "properties": {
+            "started_at_ms": {"type": "number", "minimum": 0},
+            "ended_at_ms": {"type": "number", "minimum": 0},
+            "stable_at_ms": {"type": "number", "minimum": 0}
+          }
+        }
+      }
+    },
+    "lifecycle_snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "resource_counts", "listeners", "timers", "textures"],
+      "properties": {
+        "state": {"type": ["string", "null"]},
+        "resource_counts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["images", "fonts", "buffers", "canvases"],
+          "properties": {
+            "images": {"$ref": "#/$defs/lifecycle_count"},
+            "fonts": {"$ref": "#/$defs/lifecycle_count"},
+            "buffers": {"$ref": "#/$defs/lifecycle_count"},
+            "canvases": {"$ref": "#/$defs/lifecycle_count"}
+          }
+        },
+        "listeners": {"$ref": "#/$defs/lifecycle_count"},
+        "timers": {"$ref": "#/$defs/lifecycle_count"},
+        "textures": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["count", "memory_mb"],
+          "properties": {
+            "count": {"$ref": "#/$defs/lifecycle_count"},
+            "memory_mb": {"$ref": "#/$defs/lifecycle_count"}
+          }
+        }
+      }
+    },
+    "lifecycle_count": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "unit", "scope", "source", "complete"],
+      "properties": {
+        "value": {"type": "number", "minimum": 0},
+        "unit": {"type": "string", "minLength": 1},
+        "scope": {"type": "string", "minLength": 1},
+        "source": {"type": "string", "minLength": 1},
+        "complete": {"type": "boolean"},
+        "incomplete_reason": {"type": "string", "minLength": 1}
+      }
+    },
+    "step": {
+      "oneOf": [
+        {"type": "string", "minLength": 1},
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "action": {"type": "string", "minLength": 1},
+            "type": {"type": "string", "minLength": 1},
+            "url": {"type": "string", "minLength": 1},
+            "locator": {"type": "string", "minLength": 1},
+            "value": {"$ref": "#/$defs/json_value"},
+            "key": {"type": "string", "minLength": 1},
+            "expected": {"$ref": "#/$defs/json_value"},
+            "path": {"type": "string", "minLength": 1},
+            "scene_id": {"type": "string", "minLength": 1},
+            "entity_id": {"type": "string", "minLength": 1},
+            "event": {"type": "string", "minLength": 1},
+            "expected_state": {"type": "string", "minLength": 1},
+            "timeline_id": {"type": "string", "minLength": 1},
+            "sample_point": {"type": "string", "minLength": 1},
+            "at_ms": {"type": "integer", "minimum": 0},
+            "mode": {"type": "string", "minLength": 1},
+            "failure_kind": {"type": "string", "minLength": 1},
+            "parameters": {"$ref": "#/$defs/json_value"}
+          },
+          "anyOf": [{"required": ["action"]}, {"required": ["type"]}]
+        }
+      ]
+    },
+    "json_value": {
+      "anyOf": [
+        {"type": ["string", "number", "boolean", "null"]},
+        {"type": "array", "items": {"$ref": "#/$defs/json_value"}},
+        {"type": "object", "additionalProperties": {"$ref": "#/$defs/json_value"}}
+      ]
+    }
+  }
+}

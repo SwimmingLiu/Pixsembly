@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "project_id", "design_version", "page_specs", "prototypes", "requirement_ids"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "2.0"},
+    "project_id": {"type": "string", "minLength": 1},
+    "design_version": {"type": "string", "minLength": 1},
+    "page_specs": {"type": "array", "items": {"$ref": "#/$defs/reference"}, "minItems": 1, "uniqueItems": true},
+    "prototypes": {"type": "array", "items": {"$ref": "#/$defs/reference"}, "minItems": 1, "uniqueItems": true},
+    "design_document": {"$ref": "#/$defs/reference"},
+    "design_index": {"$ref": "#/$defs/design_index"},
+    "scene_specs": {"type": "array", "items": {"$ref": "#/$defs/reference"}, "uniqueItems": true},
+    "entity_specs": {"type": "array", "items": {"$ref": "#/$defs/reference"}, "uniqueItems": true},
+    "measurements": {"type": "array", "items": {"$ref": "#/$defs/reference"}, "uniqueItems": true},
+    "timelines": {"type": "array", "items": {"$ref": "#/$defs/reference"}, "uniqueItems": true},
+    "state_matrices": {"type": "array", "items": {"$ref": "#/$defs/reference"}, "uniqueItems": true},
+    "requirement_ids": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "uniqueItems": true},
+    "tokens": {"oneOf": [{"type": "string", "minLength": 1}, {"$ref": "#/$defs/file_reference"}]},
+    "reconciliation": {
+      "oneOf": [
+        {"type": "string", "minLength": 1},
+        {"type": "object", "additionalProperties": false, "required": ["schema_version", "project_id", "revision", "conflicts"], "properties": {"schema_version": {"type": "string", "const": "2.0"}, "project_id": {"type": "string", "minLength": 1}, "revision": {"type": "integer", "minimum": 0}, "conflicts": {"type": "array", "items": {"$ref": "#/$defs/conflict"}}}}
+      ]
+    },
+    "confirmed": {"type": "boolean"},
+    "inputs": {"type": "array", "items": {"$ref": "#/$defs/reference"}, "uniqueItems": true},
+    "outputs": {"type": "array", "items": {"$ref": "#/$defs/reference"}, "uniqueItems": true}
+  },
+  "$defs": {
+    "reference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "path", "sha256"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "path": {"type": "string", "minLength": 1},
+        "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "page_id": {"type": "string", "minLength": 1},
+        "prototype_id": {"type": "string", "minLength": 1}
+      }
+    },
+    "file_reference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "path": {"type": "string", "minLength": 1},
+        "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+      }
+    },
+    "design_index": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["page_ids", "reference_image_ids", "interaction_requirement_ids", "entity_ids", "state_ids", "timeline_ids", "measurement_ids"],
+      "properties": {
+        "page_ids": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "reference_image_ids": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "interaction_requirement_ids": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "entity_ids": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "state_ids": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "timeline_ids": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "measurement_ids": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true}
+      }
+    },
+    "conflict": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["conflict_id", "status"],
+      "properties": {
+        "conflict_id": {"type": "string", "minLength": 1},
+        "page_id": {"type": "string"},
+        "state_id": {"type": "string"},
+        "status": {"type": "string", "enum": ["unresolved", "resolved", "accepted", "rejected"]},
+        "sources": {"type": "array", "items": {"type": "string"}},
+        "location": {"type": "string"},
+        "suggested_resolution": {"type": "string"},
+        "user_decision": {"type": "string"},
+        "input_sha256": {"type": "string"},
+        "source_a": {"type": "string"},
+        "source_b": {"type": "string"},
+        "left": {"type": "string"},
+        "right": {"type": "string"},
+        "details": {"type": "object", "additionalProperties": {"$ref": "#/$defs/json_value"}},
+        "decision": {"type": "string"},
+        "resolution": {"type": "string"},
+        "design_version": {"type": "string"},
+        "pages_sha256": {"type": "string"},
+        "prototype_sha256": {"type": "string"}
+      }
+    },
+    "json_value": {
+      "anyOf": [
+        {"type": ["string", "number", "boolean", "null"]},
+        {"type": "array", "items": {"$ref": "#/$defs/json_value"}},
+        {"type": "object", "additionalProperties": {"$ref": "#/$defs/json_value"}}
+      ]
+    }
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "binding_type", "case_id", "status", "renderer_status", "execution_id", "run_id", "scene_id", "request", "response", "outputs", "actions"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "1.0"},
+    "binding_type": {"type": "string", "const": "scene_renderer"},
+    "case_id": {"type": "string", "minLength": 1},
+    "status": {"type": "string", "enum": ["passed", "failed", "not_run", "runtime_unavailable"]},
+    "renderer_status": {"type": "string", "enum": ["passed", "failed", "not_run", "runtime_unavailable"]},
+    "published_status": {"type": "string", "enum": ["published", "diagnostic", "not_published"]},
+    "execution_id": {"type": "string", "pattern": "^exec-[A-Za-z0-9-]+$"},
+    "run_id": {"type": "string", "pattern": "^run-[A-Za-z0-9-]+$"},
+    "scene_id": {"type": "string", "minLength": 1},
+    "criteria_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "complex_input_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "input_binding": {"$ref": "#/$defs/input_binding"},
+    "request": {"$ref": "#/$defs/file_ref"},
+    "response": {"$ref": "#/$defs/file_ref"},
+    "attempt_ledger": {"$ref": "#/$defs/file_ref"},
+    "outputs": {"type": "array", "items": {"$ref": "#/$defs/output_ref"}, "uniqueItems": true},
+    "actions": {"type": "array", "items": {"$ref": "#/$defs/action"}, "uniqueItems": true},
+    "browser": {"type": "object", "additionalProperties": false, "required": ["path", "sha256", "request_sha256"], "properties": {"path": {"type": "string", "minLength": 1}, "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}, "request_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}}},
+    "receipt": {"type": "object", "additionalProperties": true},
+    "renderer_admission": {"type": "object", "additionalProperties": true},
+    "execution_receipt": {"type": "object", "additionalProperties": true},
+    "performance_observation": {"type": "object", "additionalProperties": true},
+    "failure": {"type": "object", "additionalProperties": true},
+    "error": {"type": "object", "additionalProperties": true}
+  },
+  "allOf": [
+    {"if": {"properties": {"status": {"const": "passed"}}, "required": ["status"]}, "then": {"required": ["receipt", "input_binding"]}},
+    {"if": {"properties": {"status": {"enum": ["failed", "not_run", "runtime_unavailable"]}}, "required": ["status"]}, "then": {"required": ["error"]}}
+  ],
+  "$defs": {
+    "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "file_ref": {"type": "object", "additionalProperties": false, "required": ["path", "sha256"], "properties": {"kind": {"type": "string", "minLength": 1}, "request_id": {"type": "string", "pattern": "^scene-request-[A-Za-z0-9-]+$"}, "path": {"type": "string", "minLength": 1}, "sha256": {"$ref": "#/$defs/sha256"}}},
+    "output_ref": {"type": "object", "additionalProperties": false, "required": ["path", "sha256", "role"], "properties": {"path": {"type": "string", "minLength": 1}, "sha256": {"$ref": "#/$defs/sha256"}, "role": {"type": "string", "minLength": 1}, "size": {"type": "integer", "minimum": 0}, "source_action_sequence": {"type": "integer", "minimum": 0}}},
+    "action": {"type": "object", "required": ["sequence", "action", "status"], "properties": {"sequence": {"type": "integer", "minimum": 0}, "action": {"type": "string", "minLength": 1}, "status": {"type": "string", "enum": ["passed", "failed", "not_run"]}, "requested_at_ms": {"type": "integer", "minimum": 0}, "observed_at_ms": {"type": "number", "minimum": 0}, "parameters": {"type": "object", "additionalProperties": true}, "observation": {"type": "object", "additionalProperties": true}, "error": {"type": "object", "additionalProperties": true}}},
+    "input_binding": {"type": "object", "additionalProperties": false, "required": ["project_id", "revision", "page_id", "scene_id", "case_id", "criteria_sha256", "complex_input_sha256", "scene_input_sha256", "scene_payload_sha256", "renderer_payload_sha256", "frontend_artifact_sha256"], "properties": {"project_id": {"type": "string", "minLength": 1}, "revision": {"type": "integer", "minimum": 0}, "page_id": {"type": "string", "minLength": 1}, "scene_id": {"type": "string", "minLength": 1}, "case_id": {"type": "string", "minLength": 1}, "criteria_sha256": {"$ref": "#/$defs/sha256"}, "complex_input_sha256": {"$ref": "#/$defs/sha256"}, "scene_input_sha256": {"$ref": "#/$defs/sha256"}, "scene_payload_sha256": {"$ref": "#/$defs/sha256"}, "renderer_payload_sha256": {"$ref": "#/$defs/sha256"}, "frontend_artifact_sha256": {"$ref": "#/$defs/sha256"}, "frontend_artifact_manifest_sha256": {"$ref": "#/$defs/sha256"}, "renderer_registration_sha256": {"$ref": "#/$defs/sha256"}, "frontend_artifact": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["path", "role", "size", "sha256"], "properties": {"path": {"type": "string", "minLength": 1}, "role": {"type": "string", "minLength": 1}, "size": {"type": "integer", "minimum": 0}, "sha256": {"$ref": "#/$defs/sha256"}}}}, "frontend_artifact_manifest": {"type": "object", "additionalProperties": true}, "request_sha256": {"$ref": "#/$defs/sha256"}, "environment": {"type": "object", "additionalProperties": true}}}
+  }
+}

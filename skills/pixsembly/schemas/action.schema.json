@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "project_id", "action_id", "kind", "status", "inputs", "lease", "depends_on", "waiting_for_user", "output_contract", "action_spec_sha256"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "2.0"},
+    "project_id": {"type": "string", "minLength": 1},
+    "action_id": {"type": "string", "minLength": 1},
+    "kind": {"type": "string", "enum": ["ask_user", "author_file", "generate_image", "execute"]},
+    "phase": {"type": "string", "enum": ["scope", "design", "assets", "frontend", "verification", "delivery", "user"]},
+    "scope_required": {"type": "boolean"},
+    "status": {"type": "string", "enum": ["ready", "running", "waiting_for_user", "completed", "failed", "abandoned", "stale"]},
+    "depends_on": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "inputs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "kind", "sha256", "device", "inode"],
+        "properties": {
+          "path": {"type": "string", "minLength": 1},
+          "kind": {"type": "string", "minLength": 1},
+          "sha256": {"type": "string", "pattern": "sha256:[0-9a-f]{64}"},
+          "device": {"type": "integer", "minimum": 0},
+          "inode": {"type": "integer", "minimum": 0}
+        }
+      }
+    },
+    "waiting_for_user": {"type": "boolean"},
+    "output_contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["producer", "allowed_output_roots"],
+      "properties": {
+        "producer": {"type": "string", "enum": ["ask_user", "author_file", "generate_image", "execute"]},
+        "allowed_output_roots": {"type": "array", "items": {"type": "string", "pattern": "^\\.pixsembly/"}, "minItems": 1, "uniqueItems": true},
+        "required_files": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true}
+      }
+    },
+    "lease": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["execution_id", "expires_at"],
+      "properties": {
+        "execution_id": {"type": "string", "pattern": "^exec-[A-Za-z0-9-]+$"},
+        "expires_at": {"type": "number", "exclusiveMinimum": 0}
+      }
+    },
+    "superseded_by": {"type": ["string", "null"], "minLength": 1},
+    "result_sha256": {"type": ["string", "null"], "pattern": "^sha256:[0-9a-f]{64}$"},
+    "completed_at": {"type": ["string", "null"], "minLength": 1},
+    "action_spec_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "command": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+        "required": ["argv", "cwd", "env_names", "network"],
+      "properties": {
+        "argv": {"type": "array", "items": {"type": "string"}},
+        "cwd": {"type": "string"},
+          "env_names": {"type": "array", "items": {"type": "string"}},
+          "secret_names": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+        "network": {"type": "string", "enum": ["none", "isolated", "proxy"]}
+        ,"purpose": {"type": "string", "enum": ["install", "start", "test", "build"]}
+      }
+    }
+  }
+}

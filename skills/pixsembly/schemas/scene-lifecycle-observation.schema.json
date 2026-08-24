@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "event", "observed", "source", "before", "after", "stable", "timestamps"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "1.0"},
+    "event": {"type": "string", "minLength": 1},
+    "observed": {"type": "boolean"},
+    "source": {"type": "string", "enum": ["renderer", "browser_instrumentation", "external_service"]},
+    "state": {"type": ["string", "null"]},
+    "at_ms": {"type": "number", "minimum": 0},
+    "reason": {"type": "string", "minLength": 1},
+    "before": {"$ref": "#/$defs/snapshot"},
+    "after": {"$ref": "#/$defs/snapshot"},
+    "stable": {"$ref": "#/$defs/snapshot"},
+    "details": {"type": "object", "additionalProperties": true},
+    "timestamps": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["started_at_ms", "ended_at_ms", "stable_at_ms"],
+      "properties": {
+        "started_at_ms": {"type": "number", "minimum": 0},
+        "ended_at_ms": {"type": "number", "minimum": 0},
+        "stable_at_ms": {"type": "number", "minimum": 0}
+      }
+    }
+  },
+  "$defs": {
+    "count": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["value", "unit", "scope", "source", "complete"],
+      "properties": {
+        "value": {"type": "number", "minimum": 0},
+        "unit": {"type": "string", "minLength": 1},
+        "scope": {"type": "string", "minLength": 1},
+        "source": {"type": "string", "minLength": 1},
+        "complete": {"type": "boolean"},
+        "incomplete_reason": {"type": "string", "minLength": 1}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"complete": {"const": false}}, "required": ["complete"]},
+          "then": {"required": ["incomplete_reason"]}
+        }
+      ]
+    },
+    "snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "resource_counts", "listeners", "timers", "textures"],
+      "properties": {
+        "state": {"type": ["string", "null"]},
+        "resource_counts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["images", "fonts", "buffers", "canvases"],
+          "properties": {
+            "images": {"$ref": "#/$defs/count"},
+            "fonts": {"$ref": "#/$defs/count"},
+            "buffers": {"$ref": "#/$defs/count"},
+            "canvases": {"$ref": "#/$defs/count"}
+          }
+        },
+        "listeners": {"$ref": "#/$defs/count"},
+        "timers": {"$ref": "#/$defs/count"},
+        "textures": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["count", "memory_mb"],
+          "properties": {
+            "count": {"$ref": "#/$defs/count"},
+            "memory_mb": {"$ref": "#/$defs/count"}
+          }
+        }
+      }
+    }
+  }
+}

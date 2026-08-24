@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "project_id", "revision", "target_viewports", "pages"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "2.0"},
+    "project_id": {"type": "string", "minLength": 1},
+    "revision": {"type": "integer", "minimum": 0},
+    "target_viewports": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "data_files": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "data_access": {"$ref": "#/$defs/json_value"},
+    "pages": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/page"}}
+  },
+  "$defs": {
+    "entry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["url"],
+      "properties": {
+        "url": {"type": "string", "minLength": 1},
+        "method": {"type": "string", "minLength": 1},
+        "params": {"type": "object", "additionalProperties": {"type": ["string", "number", "boolean", "null"]}}
+      }
+    },
+    "element": {
+      "oneOf": [
+        {"type": "string", "minLength": 1},
+        {"type": "object", "additionalProperties": false, "required": ["id"], "properties": {"id": {"type": "string", "minLength": 1}, "element_id": {"type": "string", "minLength": 1}, "name": {"type": "string"}, "type": {"type": "string"}, "required": {"type": "boolean"}}}
+      ]
+    },
+    "state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "requirement_id", "required", "kind", "entry", "visible", "focus", "data", "viewports"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1}, "requirement_id": {"type": "string", "minLength": 1}, "required": {"type": "boolean"}, "kind": {"type": "string", "minLength": 1}, "entry": {"$ref": "#/$defs/entry"}, "visible": {"type": "array", "items": {"$ref": "#/$defs/json_value"}}, "focus": {"type": "string", "minLength": 1}, "data": {"type": "object", "additionalProperties": {"$ref": "#/$defs/json_value"}}, "viewports": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "uniqueItems": true}, "url": {"type": "string", "minLength": 1}, "changes": {"type": "array", "items": {"$ref": "#/$defs/json_value"}}
+      }
+    },
+    "interaction": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "requirement_id", "required", "from_state", "event", "target", "steps", "to_state", "changes"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1}, "requirement_id": {"type": "string", "minLength": 1}, "required": {"type": "boolean"}, "type": {"type": "string"}, "from_state": {"type": "string", "minLength": 1}, "event": {"type": "string", "minLength": 1}, "key": {"type": "string"}, "target": {"type": "string", "minLength": 1}, "steps": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}, "to_state": {"type": "string", "minLength": 1}, "changes": {"type": "array", "items": {"$ref": "#/$defs/json_value"}}, "start_focus": {"type": "string"}, "result_focus": {"type": "string"}, "return_focus": {"type": "string"}
+      }
+    },
+    "motion": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "requirement_id", "required", "target", "from_state", "to_state", "easing", "keyframes", "intermediate", "reduced_motion"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1}, "requirement_id": {"type": "string", "minLength": 1}, "required": {"type": "boolean"}, "target": {"type": "string", "minLength": 1}, "from_state": {"type": "string", "minLength": 1}, "to_state": {"type": "string", "minLength": 1}, "duration_ms": {"type": "integer", "minimum": 0}, "delay_ms": {"type": "integer", "minimum": 0}, "duration": {"type": "integer", "minimum": 0}, "delay": {"type": "integer", "minimum": 0}, "easing": {"type": "string", "minLength": 1}, "keyframes": {"type": "array", "minItems": 1, "items": {"type": "object", "additionalProperties": {"$ref": "#/$defs/json_value"}}}, "intermediate": {"type": "array", "items": {"$ref": "#/$defs/json_value"}}, "reduced_motion": {"type": "object", "additionalProperties": false, "required": ["mode"], "properties": {"mode": {"type": "string", "enum": ["none", "alternative", "no_animation", "reduced"]}}}
+      }
+    },
+    "page": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "requirement_id", "name", "route", "entry", "required", "states", "interactions", "motion"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1}, "requirement_id": {"type": "string", "minLength": 1}, "name": {"type": "string", "minLength": 1}, "route": {"type": "string", "minLength": 1}, "entry": {"$ref": "#/$defs/entry"}, "required": {"type": "boolean"}, "preserve": {"oneOf": [{"type": "array", "items": {"$ref": "#/$defs/json_value"}}, {"type": "object", "additionalProperties": {"$ref": "#/$defs/json_value"}}]}, "design_source": {"type": "object", "additionalProperties": {"$ref": "#/$defs/json_value"}}, "render_mode": {"type": "string", "enum": ["dom", "canvas_2d", "webgl_3d", "mixed"]}, "viewports": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "uniqueItems": true}, "elements": {"type": "array", "items": {"$ref": "#/$defs/element"}}, "visible_elements": {"type": "array", "items": {"$ref": "#/$defs/element"}}, "states": {"type": "array", "items": {"$ref": "#/$defs/state"}}, "interactions": {"type": "array", "items": {"$ref": "#/$defs/interaction"}}, "motion": {"type": "array", "items": {"$ref": "#/$defs/motion"}}
+      }
+    },
+    "json_value": {
+      "anyOf": [
+        {"type": ["string", "number", "boolean", "null"]},
+        {"type": "array", "items": {"$ref": "#/$defs/json_value"}},
+        {"type": "object", "additionalProperties": {"$ref": "#/$defs/json_value"}}
+      ]
+    }
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "kind",
+    "source",
+    "service_instance_id",
+    "measurement_id",
+    "input_sha256",
+    "value_sha256",
+    "created_at"
+  ],
+  "properties": {
+    "schema_version": {"type": "string", "const": "2.0"},
+    "kind": {"type": "string", "const": "measurement_service_receipt"},
+    "source": {"type": "string", "enum": ["pixsembly-measurement-service", "injected-measurement-service"]},
+    "test_only": {"type": "boolean"},
+    "service_instance_id": {"type": "string", "minLength": 1},
+    "measurement_id": {"type": "string", "minLength": 1},
+    "input_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "value_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "key_id": {"type": "string", "minLength": 1},
+    "signature": {"type": "string", "minLength": 1},
+    "tool": {"type": "string", "minLength": 1},
+    "tool_version": {"type": "string", "minLength": 1},
+    "execution_id": {"type": "string", "minLength": 1},
+    "project_id": {"type": "string", "minLength": 1},
+    "revision": {"type": "integer", "minimum": 0},
+    "created_at": {"type": "string", "format": "date-time"}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"source": {"const": "pixsembly-measurement-service"}}, "required": ["source"]},
+      "then": {"required": ["key_id", "signature", "service_instance_id"]}
+    },
+    {
+      "if": {"properties": {"source": {"const": "injected-measurement-service"}}, "required": ["source"]},
+      "then": {"required": ["test_only"], "properties": {"test_only": {"const": true}}}
+    }
+  ]
+}

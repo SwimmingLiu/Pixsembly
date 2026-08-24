@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {"properties": {"source": {"const": "pixsembly-image-service"}}, "required": ["source"]},
+      "then": {"required": ["key_id", "signature", "service_instance_id"]}
+    },
+    {
+      "if": {"properties": {"source": {"const": "injected-image-provider"}}, "required": ["source"]},
+      "then": {"required": ["test_only"], "properties": {"test_only": {"const": true}}}
+    }
+  ],
+  "required": [
+    "schema_version",
+    "kind",
+    "source",
+    "request_id",
+    "action_id",
+    "prompt_sha256",
+    "model",
+    "status",
+    "output_path",
+    "output_sha256",
+    "width",
+    "height",
+    "format",
+    "has_alpha",
+    "created_at"
+  ],
+  "properties": {
+    "schema_version": {"type": "string", "const": "2.0"},
+    "kind": {"type": "string", "const": "image_service_receipt"},
+    "source": {"type": "string", "enum": ["pixsembly-image-service", "injected-image-provider"]},
+    "test_only": {"type": "boolean"},
+    "key_id": {"type": "string", "minLength": 1},
+    "signature": {"type": "string", "minLength": 1},
+    "service_instance_id": {"type": "string", "minLength": 1},
+    "request_id": {"type": "string", "minLength": 1},
+    "action_id": {"type": "string", "minLength": 1},
+    "prompt_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "model": {"type": "string"},
+    "status": {"type": "string", "const": "passed"},
+    "output_path": {"type": "string", "minLength": 1},
+    "output_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "width": {"type": "integer", "minimum": 1},
+    "height": {"type": "integer", "minimum": 1},
+    "format": {"type": "string", "minLength": 1},
+    "has_alpha": {"type": "boolean"},
+    "created_at": {"type": "string", "format": "date-time"}
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "kind", "source", "execution_id", "action_spec_sha256", "runtime"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "2.0"},
+    "kind": {"type": "string", "const": "isolated_execution_receipt"},
+    "source": {"type": "string", "enum": ["pixsembly-executor", "injected-executor"]},
+    "key_id": {"type": "string", "minLength": 1},
+    "signature": {"type": "string", "minLength": 1},
+    "test_only": {"type": "boolean"},
+    "execution_id": {"type": "string", "minLength": 1},
+    "action_spec_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "runtime": {
+      "type": "object",
+      "additionalProperties": {"$ref": "#/$defs/json_value"},
+      "properties": {
+        "output_file_details": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "size", "mode", "sha256"],
+            "properties": {
+              "path": {"type": "string", "minLength": 1},
+              "size": {"type": "integer", "minimum": 0},
+              "mode": {"type": "integer", "minimum": 0},
+              "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+            }
+          }
+        },
+        "env_value_digests": {"type": "object", "additionalProperties": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}},
+        "network_policy_receipt": {"type": ["object", "null"], "additionalProperties": {"$ref": "#/$defs/json_value"}}
+      }
+    }
+  },
+  "$defs": {
+    "json_value": {
+      "anyOf": [
+        {"type": ["string", "number", "boolean", "null"]},
+        {"type": "array", "items": {"$ref": "#/$defs/json_value"}},
+        {"type": "object", "additionalProperties": {"$ref": "#/$defs/json_value"}}
+      ]
+    }
+  }
+}

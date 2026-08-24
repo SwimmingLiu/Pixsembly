@@ -1,0 +1,89 @@
+{
+  "schema_version": "2.0",
+  "project_id": "representative-acceptance",
+  "revision": 1,
+  "target_viewports": ["desktop", "mobile"],
+  "pages": [
+    {
+      "id": "home",
+      "requirement_id": "req.page.home",
+      "name": "Home",
+      "route": "/",
+      "entry": {"url": "/"},
+      "required": true,
+      "viewports": ["desktop", "mobile"],
+      "elements": ["hero", "settings-link"],
+      "states": [
+        {
+          "id": "home.ready",
+          "requirement_id": "req.state.home.ready",
+          "required": true,
+          "kind": "ready",
+          "entry": {"url": "/"},
+          "visible": ["Home"],
+          "focus": "main",
+          "data": {},
+          "viewports": ["desktop", "mobile"]
+        }
+      ],
+      "interactions": [
+        {
+          "id": "open-settings",
+          "requirement_id": "req.interaction.open-settings",
+          "required": true,
+          "from_state": "home.ready",
+          "event": "click",
+          "target": "settings-link",
+          "steps": ["click settings-link"],
+          "to_state": "home.ready",
+          "changes": ["URL changes to /settings"]
+        },
+        {
+          "id": "escape-settings",
+          "requirement_id": "req.keyboard.escape-settings",
+          "required": true,
+          "type": "keyboard",
+          "from_state": "home.ready",
+          "event": "keydown",
+          "key": "Escape",
+          "target": "settings-link",
+          "steps": ["press Escape"],
+          "to_state": "home.ready",
+          "changes": [],
+          "start_focus": "settings-link",
+          "result_focus": "settings-link",
+          "return_focus": "settings-link"
+        }
+      ],
+      "motion": [
+        {
+          "id": "hero-fade",
+          "requirement_id": "req.motion.hero-fade",
+          "required": true,
+          "target": "hero",
+          "from_state": "home.ready",
+          "to_state": "home.ready",
+          "duration_ms": 180,
+          "delay_ms": 0,
+          "easing": "ease-out",
+          "keyframes": [{"opacity": 0}, {"opacity": 1}],
+          "intermediate": ["hero is partially visible"],
+          "reduced_motion": {"mode": "no_animation"}
+        }
+      ]
+    },
+    {
+      "id": "settings",
+      "requirement_id": "req.page.settings",
+      "name": "Settings",
+      "route": "/settings",
+      "entry": {"url": "/settings"},
+      "required": true,
+      "viewports": ["desktop", "mobile"],
+      "elements": [],
+      "states": [],
+      "interactions": [],
+      "motion": []
+    }
+  ]
+}

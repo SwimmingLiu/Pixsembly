@@ -1,0 +1,393 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "project_id", "revision", "assets"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "2.0"},
+    "project_id": {"type": "string", "minLength": 1},
+    "revision": {"type": "integer", "minimum": 0},
+    "confirmed": {"type": "boolean"},
+    "assets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["element_id", "implementation"],
+        "properties": {
+          "element_id": {"type": "string", "minLength": 1},
+          "asset_id": {"type": "string", "minLength": 1},
+          "visible_element_id": {"type": "string", "minLength": 1},
+          "implementation": {"type": "string", "enum": ["html_css", "svg", "existing_image", "generated_opaque_image", "generated_transparent_image", "state_images", "sequence", "rive", "lottie", "model_3d", "procedural"]},
+          "source_kind": {"type": "string", "enum": ["existing_image", "generated_opaque_image", "generated_transparent_image", "state_images", "sequence", "rive", "lottie", "model_3d", "procedural"]},
+          "asset_key": {"type": "string", "minLength": 1},
+          "asset_type": {"type": "string", "enum": ["static_image", "state_images", "sequence", "rive", "lottie", "model_3d", "procedural"]},
+          "content_status": {"type": "string", "enum": ["validated", "registered_only"]},
+          "source_path": {"type": "string", "minLength": 1},
+          "public_path": {"type": "string", "minLength": 1},
+          "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+          "width": {"type": "integer", "minimum": 1},
+          "height": {"type": "integer", "minimum": 1},
+          "mode": {"type": "string", "minLength": 1},
+          "has_alpha": {"type": "boolean"},
+          "used_in": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+          "requirement_ids": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+          "permission": {"type": ["string", "null"]},
+          "source_files": {"type": "array", "items": {"$ref": "#/$defs/file_reference"}, "uniqueItems": true},
+          "runtime": {"$ref": "#/$defs/runtime"},
+          "states": {"type": "array", "items": {"$ref": "#/$defs/state"}, "uniqueItems": true},
+          "views": {"type": "array", "items": {"$ref": "#/$defs/view"}, "uniqueItems": true},
+          "model_spec": {"$ref": "#/$defs/model_spec"},
+          "fallback_asset_key": {"type": "string", "minLength": 1},
+          "checks": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "decoded": {"type": "boolean"},
+              "source_changed": {"type": "boolean"},
+              "dimensions": {"type": "boolean"},
+              "alpha": {"type": "boolean"},
+              "path": {"type": "boolean"},
+              "geometry": {"type": "boolean"},
+              "materials": {"type": "boolean"},
+              "textures": {"type": "boolean"},
+              "animations": {"type": "boolean"},
+              "processing": {"type": "boolean"},
+              "fallback": {"type": "boolean"}
+            }
+          }
+        },
+        "allOf": [
+          {
+            "if": {"properties": {"implementation": {"enum": ["existing_image", "generated_opaque_image", "generated_transparent_image"]}}, "required": ["implementation"]},
+            "then": {
+              "required": ["source_kind", "source_path", "sha256", "width", "height", "mode", "has_alpha", "used_in", "requirement_ids", "checks"],
+              "properties": {
+                "source_kind": {"enum": ["existing_image", "generated_opaque_image", "generated_transparent_image"]},
+                "checks": {"required": ["decoded", "source_changed", "dimensions", "path"]}
+              }
+            }
+          },
+          {
+            "if": {"properties": {"implementation": {"const": "generated_transparent_image"}}, "required": ["implementation"]},
+            "then": {
+              "properties": {
+                "source_kind": {"const": "generated_transparent_image"},
+                "has_alpha": {"const": true},
+                "checks": {"required": ["alpha"], "properties": {"alpha": {"const": true}}}
+              }
+            }
+          },
+          {
+            "if": {"properties": {"implementation": {"enum": ["state_images", "sequence", "rive", "lottie", "model_3d", "procedural"]}}, "required": ["implementation"]},
+            "then": {
+              "required": ["asset_key", "asset_type", "source_files", "runtime", "states", "fallback_asset_key"],
+              "properties": {
+                "source_kind": {"enum": ["state_images", "sequence", "rive", "lottie", "model_3d", "procedural"]},
+                "source_files": {"minItems": 1},
+                "states": {"minItems": 1}
+              }
+            }
+          },
+          {
+            "if": {"properties": {"implementation": {"const": "model_3d"}}, "required": ["implementation"]},
+            "then": {
+              "required": ["views", "model_spec"],
+              "properties": {
+                "views": {
+                  "minItems": 3,
+                  "allOf": [
+                    {"contains": {"type": "object", "properties": {"view": {"const": "front"}}}},
+                    {"contains": {"type": "object", "properties": {"view": {"const": "back"}}}},
+                    {"anyOf": [
+                      {"contains": {"type": "object", "properties": {"view": {"const": "left"}}}},
+                      {"contains": {"type": "object", "properties": {"view": {"const": "right"}}}}
+                    ]}
+                  ]
+                }
+              }
+            }
+          }
+        ]
+      },
+      "minItems": 0
+    }
+  },
+  "$defs": {
+    "file_reference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "role": {"type": "string", "minLength": 1}
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["format", "version", "entrypoint", "external_references"],
+      "properties": {
+        "format": {"type": "string", "enum": ["png", "webp", "rive", "lottie", "glb", "gltf", "procedural"]},
+        "version": {"type": "string", "minLength": 1},
+        "entrypoint": {"type": "string", "minLength": 1},
+        "external_references": {"type": "boolean"}
+      }
+    },
+    "state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state_id", "asset_key", "source_files", "transparent_background", "checks"],
+      "properties": {
+        "state_id": {"type": "string", "minLength": 1},
+        "asset_key": {"type": "string", "minLength": 1},
+        "source_files": {"type": "array", "items": {"$ref": "#/$defs/file_reference"}, "minItems": 1, "uniqueItems": true},
+        "transparent_background": {"type": "boolean"},
+        "frame_size": {"$ref": "#/$defs/frame_size"},
+        "anchor": {"$ref": "#/$defs/number2"},
+        "frame_count": {"type": "integer", "minimum": 1},
+        "frame_rate": {"type": "number", "exclusiveMinimum": 0},
+        "loop": {"type": "boolean"},
+        "animation_clip_ids": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "checks": {
+          "type": "object",
+          "properties": {
+            "edge_residue": {
+              "oneOf": [
+                {"type": "boolean"},
+                {
+                  "type": "object",
+                  "required": ["frames"],
+                  "properties": {
+                    "frames": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/edge_residue_frame"}}
+                  },
+                  "additionalProperties": false
+                }
+              ]
+            }
+          },
+          "additionalProperties": {"type": "boolean"}
+        }
+      }
+    },
+    "view": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["view", "source_file", "reference_context"],
+      "properties": {
+        "view": {"type": "string", "enum": ["front", "back", "left", "right", "top", "bottom"]},
+        "source_file": {"$ref": "#/$defs/file_reference"},
+        "reference_context": {"$ref": "#/$defs/reference_context"}
+      }
+    },
+    "model_spec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["coordinate_system", "reference_context", "geometry", "materials", "animations", "processing", "checks"],
+      "properties": {
+        "coordinate_system": {"$ref": "#/$defs/coordinate_system"},
+        "reference_context": {"$ref": "#/$defs/reference_context"},
+        "geometry": {"$ref": "#/$defs/geometry"},
+        "materials": {"$ref": "#/$defs/materials"},
+        "animations": {"$ref": "#/$defs/animations"},
+        "processing": {"$ref": "#/$defs/processing"},
+        "content_summary": {"$ref": "#/$defs/json_value"},
+        "checks": {"$ref": "#/$defs/model_checks"}
+      }
+    },
+    "coordinate_system": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["handedness", "unit", "up_axis", "forward_axis", "origin_reference", "origin", "scale"],
+      "properties": {
+        "handedness": {"type": "string", "enum": ["left", "right"]},
+        "unit": {"type": "string", "enum": ["m", "cm", "mm", "unitless"]},
+        "up_axis": {"$ref": "#/$defs/axis"},
+        "forward_axis": {"$ref": "#/$defs/axis"},
+        "origin_reference": {"type": "string", "enum": ["center", "base", "custom"]},
+        "origin": {"$ref": "#/$defs/number3"},
+        "scale": {"$ref": "#/$defs/positive_number3"}
+      }
+    },
+    "reference_context": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["canvas_size", "projection", "scale", "anchor", "pose_id"],
+      "properties": {
+        "canvas_size": {"$ref": "#/$defs/frame_size"},
+        "projection": {"type": "string", "enum": ["orthographic", "perspective"]},
+        "scale": {"type": "number", "exclusiveMinimum": 0},
+        "anchor": {"$ref": "#/$defs/number2"},
+        "pose_id": {"type": "string", "minLength": 1},
+        "background": {"type": "string", "enum": ["transparent", "opaque"]}
+      }
+    },
+    "geometry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["bounds", "normals", "uv", "vertex_count", "triangle_count", "skinning"],
+      "properties": {
+        "bounds": {"$ref": "#/$defs/bounds3"},
+        "normals": {"type": "string", "enum": ["present", "generated"]},
+        "uv": {"type": "string", "enum": ["present", "generated", "absent"]},
+        "vertex_count": {"type": "integer", "minimum": 1},
+        "triangle_count": {"type": "integer", "minimum": 1},
+        "skinning": {"$ref": "#/$defs/skinning"}
+      }
+    },
+    "materials": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["color_space", "alpha_mode", "textures", "max_texture_size", "mipmap"],
+      "properties": {
+        "color_space": {"type": "string", "enum": ["srgb", "display_p3"]},
+        "alpha_mode": {"type": "string", "enum": ["opaque", "mask", "blend"]},
+        "textures": {"type": "array", "items": {"$ref": "#/$defs/texture"}, "uniqueItems": true},
+        "max_texture_size": {"type": "integer", "minimum": 1},
+        "mipmap": {"type": "string", "enum": ["required", "optional", "disabled"]}
+      }
+    },
+    "animations": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["clips"],
+      "properties": {
+        "clips": {"type": "array", "items": {"$ref": "#/$defs/animation_clip"}, "uniqueItems": true}
+      }
+    },
+    "processing": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["steps"],
+      "properties": {
+        "steps": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/processing_step"}, "uniqueItems": true}
+      }
+    },
+    "model_checks": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["geometry", "materials", "textures", "animations", "processing", "fallback"],
+      "properties": {
+        "geometry": {"const": true},
+        "materials": {"const": true},
+        "textures": {"const": true},
+        "animations": {"const": true},
+        "processing": {"const": true},
+        "fallback": {"const": true}
+      }
+    },
+    "axis": {"type": "string", "enum": ["+X", "-X", "+Y", "-Y", "+Z", "-Z"]},
+    "number3": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {"type": "number"}
+    },
+    "positive_number3": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {"type": "number", "exclusiveMinimum": 0}
+    },
+    "bounds3": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["min", "max"],
+      "properties": {
+        "min": {"$ref": "#/$defs/number3"},
+        "max": {"$ref": "#/$defs/number3"}
+      }
+    },
+    "skinning": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "bind_pose", "bone_count", "weights"],
+      "properties": {
+        "mode": {"type": "string", "enum": ["none", "rigged"]},
+        "bind_pose": {"type": "string", "enum": ["none", "a_pose", "t_pose", "rest", "custom"]},
+        "bone_count": {"type": "integer", "minimum": 0},
+        "weights": {"type": "string", "enum": ["none", "normalized"]}
+      }
+    },
+    "texture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["texture_id", "file", "color_space", "compression", "max_size", "mipmap"],
+      "properties": {
+        "texture_id": {"type": "string", "minLength": 1},
+        "file": {"$ref": "#/$defs/file_reference"},
+        "color_space": {"type": "string", "enum": ["srgb", "display_p3", "linear"]},
+        "compression": {"type": "string", "enum": ["none", "basisu", "ktx2", "png", "webp", "jpeg"]},
+        "max_size": {"type": "integer", "minimum": 1},
+        "mipmap": {"type": "boolean"}
+      }
+    },
+    "animation_clip": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["clip_id", "duration_ms", "frame_rate", "loop", "end_frame", "root_motion", "source"],
+      "properties": {
+        "clip_id": {"type": "string", "minLength": 1},
+        "duration_ms": {"type": "number", "exclusiveMinimum": 0},
+        "frame_rate": {"type": "number", "exclusiveMinimum": 0},
+        "loop": {"type": "boolean"},
+        "end_frame": {"type": "string", "minLength": 1},
+        "root_motion": {"type": "string", "enum": ["none", "in_place", "allowed"]},
+        "source": {"type": "string", "enum": ["embedded", "external"]},
+        "source_files": {"type": "array", "items": {"$ref": "#/$defs/file_reference"}, "uniqueItems": true}
+      }
+    },
+    "processing_step": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["step_id", "operation", "tool", "tool_version", "parameters", "inputs", "outputs"],
+      "properties": {
+        "step_id": {"type": "string", "minLength": 1},
+        "operation": {"type": "string", "enum": ["convert_model", "compress_texture", "bind_skeleton", "export_animation", "validate", "other"]},
+        "tool": {"type": "string", "minLength": 1},
+        "tool_version": {"type": "string", "minLength": 1},
+        "parameters": {"$ref": "#/$defs/json_value"},
+        "inputs": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/file_reference"}, "uniqueItems": true},
+        "outputs": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/file_reference"}, "uniqueItems": true}
+      }
+    },
+    "frame_size": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height"],
+      "properties": {
+        "width": {"type": "integer", "minimum": 1},
+        "height": {"type": "integer", "minimum": 1}
+      }
+    },
+    "number2": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {"type": "number"}
+    },
+    "edge_residue_frame": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method", "color_tolerance", "alpha_threshold", "dominant_edge_color", "edge_pixel_count", "residue_pixels", "passed", "evidence_sha256"],
+      "properties": {
+        "method": {"type": "string", "const": "edge-background-residue-v1"},
+        "color_tolerance": {"type": "number", "minimum": 0},
+        "alpha_threshold": {"type": "integer", "minimum": 0, "maximum": 255},
+        "dominant_edge_color": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "integer", "minimum": 0, "maximum": 255}},
+        "edge_pixel_count": {"type": "integer", "minimum": 1},
+        "residue_pixels": {"type": "integer", "minimum": 0},
+        "passed": {"type": "boolean"},
+        "evidence_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+      }
+    },
+    "json_value": {
+      "anyOf": [
+        {"type": ["string", "number", "boolean", "null"]},
+        {"type": "array", "items": {"$ref": "#/$defs/json_value"}},
+        {"type": "object", "additionalProperties": {"$ref": "#/$defs/json_value"}}
+      ]
+    }
+  }
+}

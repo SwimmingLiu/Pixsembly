@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "kind", "admission_status", "production_eligible", "test_only", "request_id", "execution_id", "run_id", "case_id", "scene_id", "checks", "input_sha256"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "1.0"},
+    "kind": {"type": "string", "const": "renderer_admission"},
+    "admission_status": {"type": "string", "enum": ["passed", "failed", "runtime_unavailable"]},
+    "production_eligible": {"type": "boolean"},
+    "test_only": {"type": "boolean"},
+    "request_id": {"type": "string", "minLength": 1},
+    "execution_id": {"type": "string", "minLength": 1},
+    "run_id": {"type": "string", "minLength": 1},
+    "case_id": {"type": "string", "minLength": 1},
+    "scene_id": {"type": "string", "minLength": 1},
+    "checks": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1}},
+    "input_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "evidence_package_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "evidence_package_path": {"type": "string", "minLength": 1}
+  }
+}

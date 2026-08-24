@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "project_id", "action_id", "kind", "status", "outputs", "action_spec_sha256"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "2.0"},
+    "project_id": {"type": "string", "minLength": 1},
+    "action_id": {"type": "string", "minLength": 1},
+    "kind": {"type": "string", "enum": ["ask_user", "author_file", "generate_image", "execute"]},
+    "status": {"type": "string", "enum": ["completed", "failed"]},
+    "outputs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "source_path", "sha256"],
+        "properties": {
+          "path": {"type": "string", "minLength": 1},
+          "source_path": {"type": "string", "minLength": 1},
+          "project_copy_path": {"type": "string", "minLength": 1},
+          "sha256": {"type": "string", "pattern": "sha256:[0-9a-f]{64}"}
+        }
+      }
+    },
+    "revision": {"type": "integer", "minimum": 0},
+    "action_spec_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "path", "sha256"],
+        "properties": {
+          "kind": {"type": "string", "minLength": 1},
+          "path": {"type": "string", "minLength": 1},
+          "source_path": {"type": "string", "minLength": 1},
+          "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+          "details": {"type": "object", "additionalProperties": {"$ref": "#/$defs/json_value"}}
+        }
+      }
+    },
+    "runtime": {"type": "object", "additionalProperties": {"$ref": "#/$defs/json_value"}},
+    "service_receipt": {"type": "object", "additionalProperties": {"$ref": "#/$defs/json_value"}},
+    "errors": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1}
+    }
+  },
+  "$defs": {
+    "json_value": {
+      "anyOf": [
+        {"type": ["string", "number", "boolean", "null"]},
+        {"type": "array", "items": {"$ref": "#/$defs/json_value"}},
+        {"type": "object", "additionalProperties": {"$ref": "#/$defs/json_value"}}
+      ]
+    }
+  }
+}

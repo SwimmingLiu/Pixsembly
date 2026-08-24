@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "kind", "execution_id", "action_spec_sha256", "project_root", "project_copy"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "2.0"},
+    "kind": {"type": "string", "const": "execute_request"},
+    "execution_id": {"type": "string", "pattern": "^exec-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$"},
+    "action_spec_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "project_root": {"type": "string", "minLength": 1},
+    "project_copy": {"type": "string", "pattern": "^\\.pixsembly/actions/executions/"}
+  }
+}

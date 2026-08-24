@@ -1,0 +1,11 @@
+{
+  "name": "pixsembly-webgl-runner",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20 <23"
+  },
+  "dependencies": {
+    "playwright": "1.59.1"
+  }
+}

@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "contract_version", "renderer_id", "type", "version", "implementation", "canvas_id", "alpha", "color_space", "antialias", "context_loss", "lifecycle", "capabilities", "metrics"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "2.0"},
+    "contract_version": {"type": "string", "const": "1.0"},
+    "renderer_id": {"type": "string", "minLength": 1},
+    "service_instance_id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,128}$"},
+    "image_digest": {"type": "string", "pattern": "^[^@\\s]+@sha256:[0-9a-f]{64}$"},
+    "registration_id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,128}$"},
+    "registration_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "type": {"type": "string", "enum": ["canvas_2d", "webgl_3d", "mixed"]},
+    "version": {"type": "string", "minLength": 1},
+    "implementation": {"type": "string", "enum": ["reference_canvas_2d", "external"]},
+    "entrypoint": {"type": "string", "minLength": 1},
+    "runtime_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "browser_entrypoint": {"type": "string", "minLength": 1},
+    "browser_runtime_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "protocol_version": {"type": "string", "const": "1.0"},
+    "request_schema": {"type": "string", "const": "scene-render-request.schema.json"},
+    "response_schema": {"type": "string", "const": "scene-render-response.schema.json"},
+    "transport": {"type": "string", "enum": ["stdio_jsonl", "unix_socket", "local_service"]},
+    "timeout_ms": {"type": "integer", "exclusiveMinimum": 0},
+    "cancellation": {"type": "string", "enum": ["signal", "close_transport", "request_cancel"]},
+    "isolation": {"type": "string", "enum": ["isolated_executor", "browser_context", "external_service"]},
+    "runtime_dependencies": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "sha256", "role"],
+        "properties": {
+          "path": {"type": "string", "minLength": 1},
+          "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+          "role": {"type": "string", "enum": ["shader", "environment", "lut", "module", "texture", "other"]}
+        }
+      },
+      "uniqueItems": true
+    },
+    "lifecycle": {
+      "type": "array",
+      "minItems": 7,
+      "maxItems": 7,
+      "prefixItems": [
+        {"const": "prepare"},
+        {"const": "load"},
+        {"const": "ready"},
+        {"const": "state"},
+        {"const": "seek"},
+        {"const": "capture"},
+        {"const": "teardown"}
+      ],
+      "items": false
+    },
+    "capabilities": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["asset_types", "fixed_clock", "fallback", "dom_mirror", "metrics"],
+      "properties": {
+        "asset_types": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "uniqueItems": true},
+        "fixed_clock": {"type": "boolean"},
+        "fallback": {"type": "boolean"},
+        "dom_mirror": {"type": "boolean"},
+        "metrics": {"type": "boolean"}
+      }
+    },
+    "canvas_id": {"type": "string", "minLength": 1},
+    "alpha": {"type": "boolean"},
+    "color_space": {"type": "string", "enum": ["srgb", "display_p3"]},
+    "antialias": {"type": "boolean"},
+    "context_loss": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["on_loss", "on_restore", "max_restore_attempts"],
+      "properties": {
+        "on_loss": {"type": "string", "enum": ["fallback", "pause", "fail"]},
+        "on_restore": {"type": "string", "enum": ["reload", "resume", "fallback"]},
+        "max_restore_attempts": {"type": "integer", "minimum": 0}
+      }
+    },
+    "metrics": {
+      "type": "array",
+      "items": {"type": "string", "enum": ["fps", "frame_ms", "draw_calls", "max_texture_size", "texture_memory_mb", "initial_ready_ms"]},
+      "minItems": 6,
+      "maxItems": 6,
+      "uniqueItems": true
+    }
+  }
+}

@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "project_id", "pages_path", "pages_sha256", "commands", "allowed_write_paths", "allowed_create_paths", "isolation", "network", "env_names", "secret_names", "assurance"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "2.0"},
+    "project_id": {"type": "string", "minLength": 1},
+    "pages_path": {"type": "string", "minLength": 1},
+    "pages_sha256": {"type": "string", "pattern": "sha256:[0-9a-f]{64}"},
+    "commands": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["argv", "cwd", "env_names", "network", "secret_names"],
+        "properties": {
+          "argv": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+          "cwd": {"type": "string", "minLength": 1},
+          "env_names": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"}, "uniqueItems": true},
+          "secret_names": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"}, "uniqueItems": true},
+          "network": {"type": "string", "enum": ["none", "isolated", "proxy"]},
+          "purpose": {"type": "string", "enum": ["install", "start", "test", "build"]}
+        }
+      }
+    },
+    "page_server": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["argv", "cwd", "env_names", "network", "secret_names"],
+      "properties": {
+        "argv": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+        "cwd": {"type": "string", "minLength": 1},
+        "env_names": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"}, "uniqueItems": true},
+        "secret_names": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"}, "uniqueItems": true},
+        "network": {"type": "string", "enum": ["none", "isolated", "proxy"]}
+      }
+    },
+    "allowed_write_paths": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "allowed_create_paths": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "isolation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["runtime", "image"],
+      "properties": {
+        "runtime": {"type": "string", "enum": ["docker", "podman"]},
+        "image": {"type": "string", "pattern": "^[^@\\s]+@sha256:[0-9a-f]{64}$"}
+      }
+    },
+    "network": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "destinations"],
+      "properties": {
+        "mode": {"type": "string", "enum": ["none", "isolated", "proxy"]},
+        "destinations": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "name": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,63}$"}
+      }
+    },
+    "env_names": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"}, "uniqueItems": true},
+    "secret_names": {"type": "array", "items": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"}, "uniqueItems": true},
+    "env_snapshot": {"type": "object", "additionalProperties": {"type": "string"}},
+    "assurance": {"type": "string", "enum": ["verified_host_event", "declared_user_response"]}
+  }
+}

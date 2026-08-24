@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "project_id", "revision", "timelines"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "2.0"},
+    "project_id": {"type": "string", "minLength": 1},
+    "revision": {"type": "integer", "minimum": 0},
+    "timelines": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/timeline"}, "uniqueItems": true}
+  },
+  "$defs": {
+    "keyframe": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["at_ms", "value"],
+      "properties": {"at_ms": {"type": "integer", "minimum": 0}, "value": {"$ref": "#/$defs/json_value"}}
+    },
+    "track": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["track_id", "target", "property", "keyframes", "easing"],
+      "properties": {
+        "track_id": {"type": "string", "minLength": 1},
+        "target": {"type": "string", "minLength": 1},
+        "property": {"type": "string", "minLength": 1},
+        "keyframes": {"type": "array", "minItems": 2, "items": {"$ref": "#/$defs/keyframe"}},
+        "easing": {"type": "string", "minLength": 1}
+      }
+    },
+    "timeline": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["timeline_id", "page_id", "trigger", "delay_ms", "duration_ms", "loop", "end_state", "tracks", "reduced_motion", "clock", "start_condition", "pause_when_hidden", "sample_points_ms", "sample_points", "motion_policy"],
+      "properties": {
+        "timeline_id": {"type": "string", "minLength": 1},
+        "page_id": {"type": "string", "minLength": 1},
+        "trigger": {"type": "string", "minLength": 1},
+        "delay_ms": {"type": "integer", "minimum": 0},
+        "duration_ms": {"type": "integer", "minimum": 0},
+        "loop": {"type": "boolean"},
+        "end_state": {"type": "string", "minLength": 1},
+        "clock": {"type": "string", "enum": ["monotonic", "fixed", "manual"]},
+        "start_condition": {"type": "string", "minLength": 1},
+        "pause_when_hidden": {"type": "boolean"},
+        "sample_points_ms": {"type": "array", "items": {"type": "integer", "minimum": 0}, "minItems": 1, "uniqueItems": true},
+        "sample_points": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["start", "trigger", "mid", "end", "reduced_motion"],
+          "properties": {
+            "start": {"type": "integer", "minimum": 0},
+            "trigger": {"type": "integer", "minimum": 0},
+            "mid": {"type": "integer", "minimum": 0},
+            "end": {"type": "integer", "minimum": 0},
+            "reduced_motion": {"type": "integer", "minimum": 0}
+          }
+        },
+        "sample_visuals": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "start": {"type": "string", "minLength": 1},
+            "trigger": {"type": "string", "minLength": 1},
+            "mid": {"type": "string", "minLength": 1},
+            "end": {"type": "string", "minLength": 1},
+            "reduced_motion": {"type": "string", "minLength": 1}
+          }
+          },
+        "sample_point_records": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/sample_point_record"},
+          "uniqueItems": true
+        },
+        "sample_visual_records": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/sample_visual_record"},
+          "uniqueItems": true
+        },
+        "motion_policy": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["attention_priority", "max_concurrent", "loop_condition", "interruptible", "interruptions", "blocks_primary_interaction"],
+          "properties": {
+            "attention_priority": {"type": "string", "enum": ["background", "supporting", "primary", "critical"]},
+            "max_concurrent": {"type": "integer", "minimum": 1},
+            "loop_condition": {"type": "string", "minLength": 1},
+            "interruptible": {"type": "boolean"},
+            "interruptions": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+            "blocks_primary_interaction": {"type": "boolean"}
+          }
+        },
+        "events": {"type": "array", "items": {"$ref": "#/$defs/json_value"}},
+        "tracks": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/track"}, "uniqueItems": true},
+        "reduced_motion": {"type": "object", "additionalProperties": false, "required": ["mode"], "properties": {"mode": {"type": "string", "enum": ["none", "alternative", "no_animation", "reduced"]}, "duration_ms": {"type": "integer", "minimum": 0}}}
+      }
+    },
+    "json_value": {
+      "anyOf": [
+        {"type": ["string", "number", "boolean", "null"]},
+        {"type": "array", "items": {"$ref": "#/$defs/json_value"}},
+        {"type": "object", "additionalProperties": {"$ref": "#/$defs/json_value"}}
+      ]
+    },
+    "sample_point_record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sample_id", "at_ms", "kind", "environment"],
+      "properties": {
+        "sample_id": {"type": "string", "minLength": 1},
+        "at_ms": {"type": "integer", "minimum": 0},
+        "kind": {"type": "string", "enum": ["named", "keyframe", "loop_boundary", "discrete_before", "discrete_after", "interrupt", "cancel", "custom"]},
+        "environment": {"type": "string", "enum": ["normal", "reduced_motion"]},
+        "reference_image_id": {"type": "string", "minLength": 1},
+        "comparison": {"type": "object", "additionalProperties": true}
+      }
+    },
+    "sample_visual_record": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sample_id", "reference_image_id"],
+      "properties": {
+        "sample_id": {"type": "string", "minLength": 1},
+        "reference_image_id": {"type": "string", "minLength": 1},
+        "screenshot_mode": {"type": "string", "enum": ["viewport", "element", "full-page"]},
+        "screenshot_locator": {"type": "string", "minLength": 1},
+        "comparison": {"type": "object", "additionalProperties": true}
+      }
+    }
+  }
+}

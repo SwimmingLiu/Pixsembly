@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "registration_id", "renderer_id", "version", "entrypoint", "runtime_sha256", "dependencies", "transport", "isolation", "public_key_id", "issued_at", "expires_at"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "1.0"},
+    "registration_id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,128}$"},
+    "renderer_id": {"type": "string", "minLength": 1},
+    "version": {"type": "string", "minLength": 1},
+    "entrypoint": {"type": "string", "minLength": 1},
+    "runtime_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "browser_entrypoint": {"type": "string", "minLength": 1},
+    "browser_runtime_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "dependencies": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["path", "sha256", "role"], "properties": {"path": {"type": "string", "minLength": 1}, "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}, "role": {"type": "string", "minLength": 1}}}, "uniqueItems": true},
+    "transport": {"type": "string", "enum": ["stdio_jsonl", "unix_socket", "local_service"]},
+    "isolation": {"type": "string", "enum": ["isolated_executor", "browser_context", "external_service"]},
+    "public_key_id": {"type": "string", "minLength": 1},
+    "source": {"type": "string", "const": "pixsembly-renderer-registry"},
+    "test_only": {"type": "boolean"},
+    "key_id": {"type": "string", "minLength": 1},
+    "signature": {"type": "string", "minLength": 1},
+    "registration_payload_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "service_instance_id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,128}$"},
+    "image_digest": {"type": "string", "pattern": "^[^@\\s]+@sha256:[0-9a-f]{64}$"},
+    "network_mode": {"type": "string", "enum": ["offline", "allowlist", "proxy", "isolated"]},
+    "issued_at": {"type": "string", "minLength": 1},
+    "expires_at": {"type": "string", "minLength": 1}
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {"source": {"const": "pixsembly-renderer-registry"}},
+        "required": ["source"]
+      },
+      "then": {
+        "required": ["source", "key_id", "signature", "registration_payload_sha256", "service_instance_id", "network_mode", "image_digest"]
+      }
+    }
+  ]
+}

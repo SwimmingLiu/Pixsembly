@@ -1,0 +1,25 @@
+#!/usr/bin/env python3
+"""Run the pixsembly-cut CLI from an installed Skill directory."""
+
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+
+sys.dont_write_bytecode = True
+_SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
+
+try:
+    from pixsembly_assets import cli_main  # noqa: E402
+except ModuleNotFoundError as exc:  # noqa: E402
+    if exc.name not in {"PIL", "google", "openai"}:
+        raise
+    print("[ERROR] pixsembly-cut dependencies are missing; install requirements.txt in the Skill environment.", file=sys.stderr)
+    raise SystemExit(2) from exc
+
+
+if __name__ == "__main__":
+    raise SystemExit(cli_main())

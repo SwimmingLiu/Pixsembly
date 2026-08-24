@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "kind",
+    "source",
+    "controller_id",
+    "key_id",
+    "signature",
+    "execution_id",
+    "action_spec_sha256",
+    "mode",
+    "network_name",
+    "network_instance_id",
+    "rules_sha256",
+    "destinations",
+    "enforced",
+    "issued_at",
+    "expires_at"
+  ],
+  "properties": {
+    "schema_version": {"type": "string", "const": "2.0"},
+    "kind": {"type": "string", "const": "network_policy_receipt"},
+    "source": {"type": "string", "const": "pixsembly-network-controller"},
+    "controller_id": {"type": "string", "const": "pixsembly-network-controller-v1"},
+    "key_id": {"type": "string", "const": "pixsembly-v2-network-policy-ed25519"},
+    "signature": {"type": "string", "minLength": 1},
+    "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "execution_id": {"type": "string", "pattern": "^exec-[A-Za-z0-9-]+$"},
+    "action_spec_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "mode": {"type": "string", "enum": ["isolated", "proxy"]},
+    "network_name": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,63}$"},
+    "network_instance_id": {"type": "string", "minLength": 1},
+    "rules_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "destinations": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+    "enforced": {"type": "boolean", "const": true},
+    "issued_at": {"type": "string", "format": "date-time"},
+    "expires_at": {"type": "string", "format": "date-time"}
+  }
+}

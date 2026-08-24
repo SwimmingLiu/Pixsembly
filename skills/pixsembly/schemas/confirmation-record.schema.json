@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "project_id", "action_id", "confirmation_type", "event_id", "nonce", "assurance", "content_sha256", "files", "limitations", "status", "request_sha256"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "2.0"},
+    "project_id": {"type": "string", "minLength": 1},
+    "action_id": {"type": "string", "minLength": 1},
+    "confirmation_type": {"type": "string", "enum": ["scope", "design", "assets", "exception"]},
+    "event_id": {"type": "string", "minLength": 1},
+    "nonce": {"type": "string", "minLength": 1},
+    "assurance": {"type": "string", "enum": ["verified_host_event", "declared_user_response"]},
+    "content_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "request_sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+    "files": {"type": "object", "propertyNames": {"type": "string", "pattern": "^(?!/)(?!.*(?:^|/)\\.\\.?/)[^\\\\]+$"}, "additionalProperties": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}},
+    "limitations": {"type": "object", "additionalProperties": false, "required": ["not_cryptographic_proof"], "properties": {"not_cryptographic_proof": {"type": "boolean"}}},
+    "response_text": {"type": "string", "minLength": 1},
+    "host_message_id": {"type": "string", "minLength": 1},
+    "reason": {"type": "string", "minLength": 1},
+    "status": {"type": "string", "enum": ["confirmed", "rejected"]}
+  }
+}

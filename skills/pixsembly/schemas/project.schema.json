@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "project_id", "status", "completion_outcome", "revision", "current_action_id", "inputs", "authorization", "active_authorization", "authorization_confirmation"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "2.0"},
+    "project_id": {"type": "string", "minLength": 1},
+    "status": {
+      "type": "string",
+      "enum": ["not_started", "ready", "running", "waiting_for_user", "completed", "failed", "stale", "abandoned"]
+    },
+    "completion_outcome": {
+      "type": ["string", "null"],
+      "enum": [null, "passed", "passed_with_waivers"]
+    },
+    "revision": {"type": "integer", "minimum": 0},
+    "current_action_id": {"type": ["string", "null"]},
+    "action_plan": {"type": "string", "enum": ["default", "explicit"]},
+    "inputs": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "kind", "sha256", "device", "inode"],
+        "properties": {
+          "path": {"type": "string", "minLength": 1},
+          "kind": {"type": "string", "minLength": 1},
+          "sha256": {"type": "string", "pattern": "sha256:[0-9a-f]{64}"},
+          "device": {"type": "integer", "minimum": 0},
+          "inode": {"type": "integer", "minimum": 0}
+        }
+      }
+    },
+    "authorization": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "sha256": {"type": ["string", "null"], "pattern": "sha256:[0-9a-f]{64}"}
+      }
+    },
+    "active_authorization": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": {"type": "string", "const": ".pixsembly/scope/authorization.json"},
+        "sha256": {"type": "string", "pattern": "sha256:[0-9a-f]{64}"}
+      }
+    },
+    "authorization_confirmation": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["path", "sha256", "authorization_sha256"],
+      "properties": {
+        "path": {"type": "string", "pattern": "^\\.pixsembly/confirmations/[A-Za-z0-9._:-]+\\.confirmation\\.json$"},
+        "sha256": {"type": "string", "pattern": "sha256:[0-9a-f]{64}"},
+        "authorization_sha256": {"type": "string", "pattern": "sha256:[0-9a-f]{64}"}
+      }
+    },
+    "completion_sources": {
+      "type": ["object", "null"],
+      "additionalProperties": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+    }
+  }
+}

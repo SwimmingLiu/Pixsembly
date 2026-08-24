@@ -1,0 +1,232 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "project_id", "revision", "entities"],
+  "properties": {
+    "schema_version": {"type": "string", "const": "2.0"},
+    "project_id": {"type": "string", "minLength": 1},
+    "revision": {"type": "integer", "minimum": 0},
+    "entities": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/entity"}, "uniqueItems": true}
+  },
+  "$defs": {
+    "anchor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y", "z", "unit", "origin"],
+      "properties": {
+        "x": {"type": "number"},
+        "y": {"type": "number"},
+        "z": {"type": "number"},
+        "unit": {"type": "string", "enum": ["px", "viewport", "world"]},
+        "origin": {"type": "string", "enum": ["top_left", "center", "custom"]}
+      }
+    },
+    "state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state_id", "asset_key", "transparent_background"],
+      "properties": {
+        "state_id": {"type": "string", "minLength": 1},
+        "asset_key": {"type": "string", "minLength": 1},
+        "transparent_background": {"type": "boolean"},
+        "frame_size": {"$ref": "#/$defs/frame_size"},
+        "frame_index": {"type": "integer", "minimum": 0},
+        "frame_count": {"type": "integer", "minimum": 1},
+        "frame_rate": {"type": "number", "exclusiveMinimum": 0},
+        "loop": {"type": "boolean"},
+        "animation_clip_ids": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "enter_when": {"type": "string", "minLength": 1},
+        "exit_when": {"type": "string", "minLength": 1},
+        "return_state": {"type": "string", "minLength": 1},
+        "interruptions": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "transition": {
+          "$ref": "#/$defs/transition"
+        },
+        "transitions": {"type": "array", "items": {"$ref": "#/$defs/transition"}, "minItems": 1, "uniqueItems": true},
+        "anchor": {"$ref": "#/$defs/number2"},
+        "source_references": {"type": "array", "items": {"$ref": "#/$defs/file_reference"}, "uniqueItems": true},
+        "reference_image_ids": {"type": "array", "items": {"type": "string", "minLength": 1}, "minItems": 1, "uniqueItems": true},
+        "checks": {"type": "object", "additionalProperties": {"type": "boolean"}},
+        "source_files": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "notes": {"type": "string"}
+      }
+    },
+    "number2": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": {"type": "number"}
+    },
+    "transition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["event", "from_state", "to_state", "interruptible"],
+      "properties": {
+        "event": {"type": "string", "minLength": 1},
+        "from_state": {"type": "string", "minLength": 1},
+        "to_state": {"type": "string", "minLength": 1},
+        "interruptible": {"type": "boolean"}
+      }
+    },
+    "number3": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {"type": "number"}
+    },
+    "positive_number3": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 3,
+      "items": {"type": "number", "exclusiveMinimum": 0}
+    },
+    "frame_size": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height"],
+      "properties": {
+        "width": {"type": "integer", "minimum": 1},
+        "height": {"type": "integer", "minimum": 1}
+      }
+    },
+    "bounds": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y", "width", "height", "unit"],
+      "properties": {
+        "x": {"type": "number"},
+        "y": {"type": "number"},
+        "width": {"type": "number", "minimum": 0},
+        "height": {"type": "number", "minimum": 0},
+        "unit": {"type": "string", "enum": ["px", "viewport", "world"]}
+      }
+    },
+    "file_reference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": {"type": "string", "minLength": 1},
+        "sha256": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"},
+        "role": {"type": "string", "minLength": 1}
+      }
+    },
+    "hit_area": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["coordinate_space", "shape", "bounds", "enabled", "focusable"],
+      "properties": {
+        "coordinate_space": {"type": "string", "enum": ["screen", "canvas", "world"]},
+        "shape": {"type": "string", "enum": ["rect", "circle", "polygon"]},
+        "bounds": {"$ref": "#/$defs/bounds"},
+        "points": {"type": "array", "items": {"$ref": "#/$defs/number2"}, "minItems": 3},
+        "enabled": {"type": "boolean"},
+        "focusable": {"type": "boolean"}
+      }
+    },
+    "collision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "coordinate_space", "shape"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "coordinate_space": {"type": "string", "enum": ["screen", "canvas", "world"]},
+        "shape": {"type": "string", "enum": ["rect", "circle", "polygon", "mesh"]},
+        "bounds": {"$ref": "#/$defs/bounds"},
+        "points": {"type": "array", "items": {"$ref": "#/$defs/number2"}, "minItems": 3},
+        "layer_mask": {"type": "array", "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "response": {"type": "string", "enum": ["none", "block", "overlap", "trigger"]}
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["opacity", "blend_mode", "visible"],
+      "properties": {
+        "opacity": {"type": "number", "minimum": 0, "maximum": 1},
+        "blend_mode": {"type": "string", "minLength": 1},
+        "visible": {"type": "boolean"},
+        "scale": {"$ref": "#/$defs/number3"},
+        "rotation": {"$ref": "#/$defs/number3"}
+      }
+    },
+    "transform": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["position", "rotation", "scale"],
+      "properties": {
+        "position": {"$ref": "#/$defs/number3"},
+        "rotation": {"$ref": "#/$defs/number3"},
+        "scale": {"$ref": "#/$defs/positive_number3"},
+        "matrix": {
+          "type": "array",
+          "minItems": 4,
+          "maxItems": 4,
+          "items": {"type": "array", "minItems": 4, "maxItems": 4, "items": {"type": "number"}}
+        }
+      }
+    },
+    "asset_contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["asset_key", "state_ids", "load_policy", "fallback_asset_key"],
+      "properties": {
+        "asset_key": {"type": "string", "minLength": 1},
+        "state_ids": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}, "uniqueItems": true},
+        "load_policy": {"type": "string", "enum": ["eager", "on_demand"]},
+        "fallback_asset_key": {"type": "string", "minLength": 1}
+      }
+    },
+    "entity": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["entity_id", "page_id", "parent_id", "anchor", "local_transform", "world_transform", "transform_order", "z_index", "asset_type", "asset_key", "states", "data_binding", "interaction_orientation", "visual_bounds", "hit_area", "runtime", "asset_contract"],
+      "properties": {
+        "entity_id": {"type": "string", "minLength": 1},
+        "page_id": {"type": "string", "minLength": 1},
+        "parent_id": {"type": ["string", "null"]},
+        "anchor": {"$ref": "#/$defs/anchor"},
+        "local_transform": {"$ref": "#/$defs/transform"},
+        "world_transform": {"$ref": "#/$defs/transform"},
+        "transform_order": {"type": "array", "minItems": 3, "maxItems": 3, "items": {"type": "string", "enum": ["translate", "rotate", "scale"]}, "uniqueItems": true},
+        "visual_bounds": {"$ref": "#/$defs/bounds"},
+        "hit_area": {"$ref": "#/$defs/hit_area"},
+        "collision": {"$ref": "#/$defs/collision"},
+        "runtime": {"$ref": "#/$defs/runtime"},
+        "asset_contract": {"$ref": "#/$defs/asset_contract"},
+        "z_index": {"type": "number"},
+        "asset_type": {"type": "string", "enum": ["static_image", "state_images", "sequence", "rive", "lottie", "model_3d", "procedural"]},
+        "asset_key": {"type": "string", "minLength": 1},
+        "initial_state_id": {"type": "string", "minLength": 1},
+        "states": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/state"}, "uniqueItems": true},
+        "view_references": {"type": "array", "items": {"type": "string", "enum": ["front", "back", "left", "right", "top", "bottom"]}, "uniqueItems": true},
+        "timeline_id": {"type": "string", "minLength": 1},
+        "data_binding": {"type": "object", "additionalProperties": {"type": ["string", "number", "boolean", "null"]}},
+        "interaction_orientation": {"type": "string", "enum": ["screen", "world", "pointer", "none"]},
+        "fallback_asset_key": {"type": "string", "minLength": 1}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"asset_type": {"enum": ["state_images", "sequence", "rive", "lottie", "model_3d", "procedural"]}}, "required": ["asset_type"]},
+          "then": {"required": ["timeline_id", "initial_state_id"]}
+        },
+        {
+          "if": {"properties": {"asset_type": {"const": "model_3d"}}, "required": ["asset_type"]},
+          "then": {
+            "required": ["view_references"],
+            "properties": {
+              "view_references": {
+                "allOf": [
+                  {"contains": {"const": "front"}},
+                  {"contains": {"const": "back"}},
+                  {"anyOf": [{"contains": {"const": "left"}}, {"contains": {"const": "right"}}]}
+                ]
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}
