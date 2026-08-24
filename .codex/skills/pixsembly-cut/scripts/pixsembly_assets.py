@@ -31,6 +31,31 @@ VALID_STATUSES = {
     "failed",
 }
 SAFE_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+HANDOFF_FIELDS = {
+    "entity_id",
+    "source_page",
+    "reference_canvas",
+    "anchor",
+    "size",
+    "rotation",
+    "scale",
+    "z_layer",
+    "asset_key",
+    "data_binding",
+    "hit_area",
+    "focus_behavior",
+    "route_behavior",
+    "states",
+    "state_materials",
+    "animation",
+    "frame_sequence",
+    "three_views",
+    "rive",
+    "lottie",
+    "model_spec",
+    "asset_contract",
+    "dynamic",
+}
 
 
 class PixsemblyError(RuntimeError):
@@ -98,6 +123,42 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return f"sha256:{digest.hexdigest()}"
+
+
+def verify_generated_asset(path: Path, asset: dict[str, Any]) -> dict[str, Any]:
+    """Validate the generated PNG before marking the asset complete."""
+
+    if path.is_symlink() or not path.is_file():
+        raise PixsemblyError(f"generated asset is missing: {path}")
+    try:
+        with Image.open(path) as image:
+            image.load()
+            width, height = image.size
+            mode = image.mode
+            has_alpha = mode in {"RGBA", "LA"} or "transparency" in image.info
+            if width <= 0 or height <= 0 or image.format != "PNG":
+                raise PixsemblyError(f"generated asset is not a valid PNG: {path}")
+            if asset["background_strategy"].get("needs_transparency") and not has_alpha:
+                raise PixsemblyError(f"generated transparent asset has no alpha channel: {path}")
+            state_sizes = {
+                (state["frame_size"]["width"], state["frame_size"]["height"])
+                for state in asset.get("states", [])
+                if isinstance(state, dict) and isinstance(state.get("frame_size"), dict)
+            }
+            if state_sizes and (width, height) not in state_sizes:
+                raise PixsemblyError(f"generated asset dimensions do not match the state frame_size: {path}")
+    except PixsemblyError:
+        raise
+    except Exception as exc:
+        raise PixsemblyError(f"unable to validate generated asset: {path}") from exc
+    return {
+        "path": str(path),
+        "sha256": sha256_file(path),
+        "width": width,
+        "height": height,
+        "mode": mode,
+        "has_alpha": has_alpha,
+    }
 
 
 def image_metadata(path: Path) -> dict[str, Any]:
@@ -287,6 +348,20 @@ def normalize_asset(raw: dict[str, Any], *, screen: dict[str, Any], review_round
         asset["source_bbox"] = source_bbox
     if "subject" in raw:
         asset["subject"] = raw["subject"]
+    known_fields = {
+        "id", "label", "category", "status", "rationale", "background_strategy",
+        "source_bbox", "subject",
+    } | HANDOFF_FIELDS
+    unknown_fields = sorted(set(raw) - known_fields)
+    if unknown_fields:
+        raise PixsemblyError("unsupported candidate fields: " + ", ".join(unknown_fields))
+    for field in sorted(HANDOFF_FIELDS):
+        if field in raw:
+            try:
+                json.dumps(raw[field], ensure_ascii=False)
+            except (TypeError, ValueError) as exc:
+                raise PixsemblyError(f"asset.{field} must contain JSON data") from exc
+            asset[field] = raw[field]
     validate_asset(asset, screen=screen)
     return asset
 
@@ -404,6 +479,31 @@ def validate_asset(asset: dict[str, Any], *, screen: dict[str, Any], project_roo
             raise PixsemblyError("asset.source_bbox must be a dict")
         validate_source_bbox(asset["source_bbox"], canvas_width=screen["width"], canvas_height=screen["height"])
     validate_background_strategy(asset["background_strategy"])
+    states = asset.get("states")
+    if states is not None:
+        if not isinstance(states, list) or not states:
+            raise PixsemblyError("asset.states must be a non-empty list")
+        state_ids: set[str] = set()
+        frame_sizes: set[tuple[int, int]] = set()
+        for index, state in enumerate(states):
+            if not isinstance(state, dict):
+                raise PixsemblyError(f"asset.states[{index}] must be a dict")
+            state_id = state.get("state_id")
+            if not isinstance(state_id, str) or not state_id:
+                raise PixsemblyError(f"asset.states[{index}].state_id is required")
+            if state_id in state_ids:
+                raise PixsemblyError(f"asset.states contains duplicate state_id: {state_id}")
+            state_ids.add(state_id)
+            frame_size = state.get("frame_size")
+            if frame_size is not None:
+                if not isinstance(frame_size, dict) or not all(
+                    isinstance(frame_size.get(field), int) and not isinstance(frame_size.get(field), bool) and frame_size[field] > 0
+                    for field in ("width", "height")
+                ):
+                    raise PixsemblyError(f"asset.states[{index}].frame_size is invalid")
+                frame_sizes.add((frame_size["width"], frame_size["height"]))
+        if len(frame_sizes) > 1:
+            raise PixsemblyError("asset states must use one frame_size")
 
 
 def validate_plan(plan: dict[str, Any], *, project_root: Path | None = None) -> None:
@@ -676,6 +776,9 @@ def render_prompt(asset: dict[str, Any]) -> str:
             f"- Use one uniform {key_color} color with no shadows, gradients, texture, reflections, floor plane, or lighting variation.",
             f"- Do not use {key_color} anywhere in the subject.",
             "- Keep edges clean so the background can be removed for transparency after generation.",
+            "- Do not add any white sticker outline, outer white border, halo, glow, matting fringe, or cutout rim around the subject.",
+            "- Keep white highlights inside the subject only.",
+            "- The visible outer edge should belong to the subject itself, not a separate white outline.",
         ])
     else:
         lines.extend([
@@ -1099,10 +1202,12 @@ def command_generate(args: argparse.Namespace) -> int:
                     postprocess_command = build_postprocess_command(paths, asset)
                     generation["postprocess_command"] = postprocess_command
                     maybe_run(postprocess_command, dry_run=args.dry_run)
-                    if not args.dry_run:
-                        asset["status"] = "post_processed"
-                        persist_generation_state(paths, plan)
                 if not args.dry_run:
+                    asset["status"] = "post_processed"
+                    persist_generation_state(paths, plan)
+                if not args.dry_run:
+                    final_file = abs_pixsembly_path(paths, asset["storage"]["default_path"])
+                    asset["generated_file"] = verify_generated_asset(final_file, asset)
                     asset["status"] = "generated"
                 export_if_requested(paths, asset, dry_run=args.dry_run)
                 if not args.dry_run:

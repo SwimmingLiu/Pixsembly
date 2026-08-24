@@ -19,6 +19,8 @@ from scripts.pixsembly_assets import (
     cli_main,
     default_paths,
     image_metadata,
+    normalize_asset,
+    verify_generated_asset,
     validate_plan,
     validate_source_bbox,
 )
@@ -179,6 +181,41 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
         self.assertEqual(plan["project_name"], "demo")
         self.assertEqual(plan["screens"][0]["id"], "home")
         self.assertEqual(plan["screens"][0]["assets"], [])
+
+    def test_dynamic_handoff_fields_are_preserved_and_unknown_fields_are_rejected(self) -> None:
+        screen = {"id": "home", "width": 100, "height": 100}
+        raw = {
+            "id": "hero",
+            "label": "Hero",
+            "category": "character",
+            "rationale": "Dynamic character.",
+            "entity_id": "hero",
+            "states": [{"state_id": "idle", "frame_size": {"width": 16, "height": 16}}],
+            "background_strategy": {"needs_transparency": True, "mode": "key_color", "color": "#ff00ff"},
+            "source_bbox": {"x": 1, "y": 1, "width": 10, "height": 10},
+        }
+        asset = normalize_asset(raw, screen=screen, review_round=1)
+        self.assertEqual(asset["entity_id"], "hero")
+        self.assertEqual(asset["states"][0]["state_id"], "idle")
+        with self.assertRaisesRegex(PixsemblyError, "unsupported candidate fields"):
+            normalize_asset({**raw, "untracked_field": True}, screen=screen, review_round=1)
+
+    def test_generated_asset_validation_requires_png_alpha_for_transparent_assets(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            opaque = root / "opaque.png"
+            Image.new("RGB", (16, 16), "#ff00ff").save(opaque)
+            asset = {
+                "background_strategy": {"needs_transparency": True},
+                "states": [{"state_id": "idle", "frame_size": {"width": 16, "height": 16}}],
+            }
+            with self.assertRaisesRegex(PixsemblyError, "alpha"):
+                verify_generated_asset(opaque, asset)
+            transparent = root / "transparent.png"
+            Image.new("RGBA", (16, 16), (255, 0, 255, 0)).save(transparent)
+            result = verify_generated_asset(transparent, asset)
+            self.assertTrue(result["has_alpha"])
+            self.assertEqual(result["width"], 16)
 
     def test_cli_init_writes_project_and_empty_plan(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -928,6 +965,9 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
                 "perfectly flat solid #000000 background",
                 "one uniform #000000 color with no shadows, gradients, texture, reflections, floor plane, or lighting variation",
                 "Do not use #000000 anywhere in the subject",
+                "Do not add any white sticker outline, outer white border, halo, glow, matting fringe, or cutout rim around the subject",
+                "Keep white highlights inside the subject only",
+                "The visible outer edge should belong to the subject itself, not a separate white outline",
                 "No surrounding dashboard UI",
                 "No text labels unless the asset is explicitly a wordmark",
                 "No border",
@@ -937,6 +977,23 @@ class PixsemblyAssetsCoreTests(unittest.TestCase):
                 "Preserve original proportions and visual weight",
             ):
                 self.assertIn(expected, prompt)
+
+    def test_write_prompts_does_not_add_transparency_fringe_rules_to_opaque_assets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.create_plan_with_one_candidate(root)
+            plan_path = root / ".pixsembly" / "assets" / "assets-plan.json"
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            asset = plan["screens"][0]["assets"][0]
+            asset["status"] = "confirmed"
+            asset["background_strategy"] = {"needs_transparency": False, "mode": "opaque", "color": "#000000"}
+            plan_path.write_text(json.dumps(plan, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+            self.assertEqual(cli_main(["write-prompts", "--project-root", str(root)]), 0)
+
+            prompt = (root / ".pixsembly" / "assets" / "asset-prompts" / "home" / "home-logo.md").read_text(encoding="utf-8")
+            self.assertNotIn("white sticker outline", prompt)
+            self.assertNotIn("matting fringe", prompt)
 
     def test_write_prompts_is_idempotent_for_prompt_ready_assets(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

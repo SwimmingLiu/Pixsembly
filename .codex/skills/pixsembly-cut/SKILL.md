@@ -11,6 +11,20 @@ Use this skill for Pixsembly stage 2: turning an existing design image into a re
 
 This skill is self-contained. Resolve `scripts/pixsembly_assets.py` relative to this `SKILL.md`, not relative to the user's project root.
 
+For a page with WebGL, mixed 2D/3D, continuous camera motion, or several dynamic characters, the asset plan is also the handoff record for later implementation. Do not reduce a multi-state entity to one crop. Record the entity's stable id, source page, reference canvas position, anchor, size, rotation, scale, Z layer, asset key, data binding, hit area, focus behavior, and route behavior.
+
+When a static bitmap will become a moving or 3D entity, add transparent state material separately: initial, loading, selected, celebration, jump, failure, and any project-specific states. Characters that loop or turn need keyframes, a frame sequence, three-view references, or a Rive file. Keep the canvas size, anchor, color space, alpha handling, and file digest consistent across all states. If only one frame exists, mark the entity as static in the plan; do not imply that the page has a real animation or model.
+
+Keep a design master document next to the plan. It describes every page, its reference images, interaction behavior, state changes, timeline samples, and one-to-one acceptance checks. Add visual measurement records for gradients, blur, shadows, radii, typography, opacity, and font substitutions. A generated image's lettering is not a font file; select a loadable project font and record the substitution and its digest.
+
+For complex scenes, the final acceptance record must bind the asset plan, measurement records, entity table, timeline records, browser observations, renderer observations, and output files to the same run. A screenshot or a page-reported metric is not evidence that the target state was rendered. Without a registered runtime, fixed browser/GPU environment, independent execution record, and production signing key, the result remains a test-source handoff and cannot be called a production 3D delivery.
+
+Candidate fields describing entity anchors, state materials, animation, three-view references, Rive/Lottie, model information, data binding, hit areas and route behavior are retained in `assets-plan.json`. Unknown candidate fields are rejected instead of being silently dropped. A generated asset is marked complete only after the output is a readable PNG and, when transparency is required, contains an alpha channel and matches the declared state frame size.
+
+The package includes `requirements.txt`. Install those dependencies in the authorized Skill environment before running image generation; the bundled shell wrapper does not install packages or access the network implicitly.
+
+The package also includes `bin/pixsembly-cut`. Add that directory to `PATH` when a command-style entry point is preferred; it resolves the bundled scripts without depending on the repository checkout.
+
 ## When To Use
 
 Use this when the user already has one or more UI design images and wants to:
@@ -35,6 +49,7 @@ Do not use this for the first-stage UI mockup ideation flow, or for final HTML/C
 - Generated asset images must contain only the split element body, not the element at its original canvas position.
 - Default final assets go to `.pixsembly/assets/generated/<screen-id>/<asset-id>.png`.
 - Avoid `#ffffff` as a key-color background candidate because UI images often contain white.
+- For transparent assets, prompts must distinguish internal white highlights from removable edges. Explicitly forbid white sticker outlines, outer white borders, halo/glow, matting fringes, and cutout rims around the subject.
 
 ## Workflow
 
